@@ -86,6 +86,11 @@ target_link_libraries(test_corpus PRIVATE riplib)
 target_include_directories(test_corpus PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
 
 add_test(NAME corpus_tests COMMAND test_corpus)
+set_tests_properties(corpus_tests PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP: no corpus configured")
+if(RIPLIB_CORPUS_DIR)
+    add_test(NAME corpus_port_tests COMMAND test_corpus --ports)
+    set_tests_properties(corpus_port_tests PROPERTIES SKIP_REGULAR_EXPRESSION "SKIP: no corpus configured")
+endif()
 
 # ── Seeded mutation fuzz ─────────────────────────────────────────
 # Plain C99 with a fixed seed, so it runs everywhere the rest of the suite

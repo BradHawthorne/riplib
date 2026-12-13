@@ -465,5 +465,33 @@ protection, resets, malformed input and slot 35. Seven mutation classes
 check the oracle predicates. All 359 parser, 43 drawing and 23 instrument
 tests pass; compiler/sanitizer, fuzz, coverage, analyzer, ARM, conformance
 and 70-claim checks pass. All 35 corpus summaries remain unchanged from D-44.
-The next binding constraints are exact 2P geometry and independent offscreen
-storage; the FONTS/SPECLEFX gap is still open.
+The D-45 checkpoint left port geometry and independent storage open.
+
+## Font attributes and port storage (D-46 through D-51)
+
+The [driver record](spec/12-dll-provenance.md) now distinguishes attribute
+updates from their visible effects. The bounded fixture covers 1,920 updates,
+selection of font 0 with an existing mask and 128 decoration paths. Drivers
+that use mask 8 for a line through the text will differ from RIPlib's shadow.
+
+All nine D-43 shared definitions and 50 D-42 copy cases run through the
+wire parser. The [port contract](spec/05-level2-ports.md) explains the
+optional host buffer, active replacement, bounds and snapshot limits.
+The [terminal comparison](riptel-help/PARITY.md) covers the remaining
+driver and client work since the pinned crosswalk.
+
+The same 116 installed streams completed with both port configurations.
+Only these four foreground counts changed when adding a 2,000,000-byte
+workspace. Counts exclude the most frequent color. Requests, mouse-region
+counts and observed host replies stayed the same.
+
+| Stream | Shared only | Independent storage enabled |
+| --- | ---: | ---: |
+| FONTS.RIP | 2,092 | 2,318 |
+| SPECLEFX.RIP | 129,372 | 77,494 |
+| FXSHWIMG.FN | 0 | 58,308 |
+| SHADOW.FN | 163 | 0 |
+
+The replay harness feeds each file in isolation. A helper that draws into
+a private port can leave the master blank until another stream copies it.
+These are RIPlib measurements. They do not establish original scene pixels.

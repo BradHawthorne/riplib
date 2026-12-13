@@ -23,6 +23,7 @@
  */
 
 #include "drawing.h"
+#include "rip_surface.h"
 #include <string.h>
 #include <stdlib.h>  /* abs() */
 #include <math.h>    /* atan2f, sinf, cosf — FPU-equipped targets get a small speedup here */
@@ -36,6 +37,19 @@ static uint8_t *g_fb;
 static uint16_t g_pitch;
 static uint16_t g_width;
 static uint16_t g_height;
+static rip_surface_t g_master;
+
+rip_surface_t rip_master_surface(void) {
+    return g_master;
+}
+
+void rip_select_surface(uint8_t *pixels, uint16_t width, uint16_t height) {
+    g_fb = pixels ? pixels : g_master.pixels;
+    g_pitch = pixels ? width : g_master.pitch;
+    g_width = pixels ? width : g_master.width;
+    g_height = pixels ? height : g_master.height;
+    draw_reset_clip();
+}
 
 /* ── Drawing state ───────────────────────────────────────────────── */
 static uint8_t  g_color;
@@ -96,7 +110,7 @@ static inline bool draw_ready(void) {
 static inline void mark_dirty(int16_t y_min, int16_t y_max) {
     int16_t max_y;
 
-    if (!g_dirty_cb || g_height == 0)
+    if (!g_dirty_cb || g_height == 0 || g_fb != g_master.pixels)
         return;
     if (y_min > y_max) {
         int16_t t = y_min;
@@ -227,6 +241,7 @@ void draw_init(uint8_t *framebuf, uint16_t pitch, uint16_t width, uint16_t heigh
         g_width = width;
         g_height = height;
     }
+    g_master = (rip_surface_t){g_fb, g_pitch, g_width, g_height};
     g_color = 0;
     g_pos_x = 0;
     g_pos_y = 0;
@@ -300,10 +315,13 @@ void draw_save_clip(draw_clip_state_t *state) {
 
 void draw_restore_clip(const draw_clip_state_t *state) {
     if (!state) return;
-    g_clip_x0 = state->x0;
-    g_clip_y0 = state->y0;
-    g_clip_x1 = state->x1;
-    g_clip_y1 = state->y1;
+    /* A saved clip can outlive its device. Intersect without sorting
+     * endpoints so a deliberately empty rectangle remains empty. */
+    draw_reset_clip();
+    if (state->x0 > g_clip_x0) g_clip_x0 = state->x0;
+    if (state->y0 > g_clip_y0) g_clip_y0 = state->y0;
+    if (state->x1 < g_clip_x1) g_clip_x1 = state->x1;
+    if (state->y1 < g_clip_y1) g_clip_y1 = state->y1;
 }
 
 void draw_set_write_mode(uint8_t mode) {

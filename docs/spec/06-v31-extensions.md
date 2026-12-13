@@ -121,41 +121,37 @@ scripts/dll-font-effects-fixtures.py for the geometry tests.
 RIPlib v3.1 implements the following local effects for BGI stroke fonts:
 
      Bit 0 (0x01) — BOLD:
-          Each stroke segment is drawn twice: once at the normal
-          position, once offset 1 pixel to the right. This
-          thickens the glyph without changing its metrics.
+          Draw an extra copy one pixel to the right before the
+          main pass. The character advance stays the same.
 
      Bit 1 (0x02) — ITALIC:
-          The X coordinate of each stroke point is sheared by
-          a factor proportional to the Y position:
-
-               shear = font.top * scale / 5
-
-          The entire glyph origin is offset by this shear amount,
-          creating a rightward lean at the top of the character.
-          Uses FPU for the shear calculation.
+          For each point in the main pass, add one quarter of its
+          scaled Y coordinate to its scaled X coordinate before
+          rotation. Integer division truncates toward zero.
 
      Bit 2 (0x04) — UNDERLINE:
           After the string is rendered, a horizontal line is drawn
-          at baseline + 2 pixels, spanning the full string width.
+          at the string origin Y + 2 pixels, spanning the advance.
           For vertical text, a vertical underline bar is drawn
           2 pixels left of the string origin.
 
      Bit 3 (0x08) — SHADOW (RIPlib only):
-          The entire string is rendered twice: first in a dimmed
-          shadow color offset (1, 1) pixels from the origin, then
-          in the normal color at the origin. The shadow color is
-          computed by halving each RGB332 channel:
+          Draw a shadow copy before the other passes. The offset
+          is (+1, +1) pixels for horizontal text and (0, +1) for
+          vertical text. RIPlib transforms the color byte directly.
+          Its appearance depends on the active palette.
 
                shadow_color = (color >> 1) & 0x6D
 
-RIPlib allows combinations such as bold, italic and underline on
-BGI stroke fonts (IDs 1–10). The bitmap font (ID 0) ignores them.
-RIPtel's handler at 0x1C799 ORs the supplied bits into the active
-style. In that driver a zero mask leaves earlier bits set (§12 D-46).
+RIPlib applies these effects to loaded BGI stroke fonts (IDs 1–10).
+RIPlib and RIPtel combine valid masks by bitwise OR in the active
+style. A zero mask preserves the previous bits. A protected style,
+font 0 or a value above 15 prevents the update (§12 D-46).
 
-     Wire format: !|q03|      (bold + italic)
-                  !|q07|      (bold + italic + underline)
+Starting with a fresh style in RIPlib:
+
+     !|Y01000100|q03|          Select font 1, add bold and italic
+     !|q04|                    Add underline, leaving mask 7
 
 
 ---------------------------------------------------------------------

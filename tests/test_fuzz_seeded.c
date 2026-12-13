@@ -73,6 +73,8 @@ static const char *const seeds[] = {
     "!|1e00003X4C0100020400000000red blue|1t1Red blue|1A010000|1t3green|",
     "!|1C00000C0C4|1P0404024|1C020216163|1P0000013|*|1P0707014|",
     "!|w0000090310|1\x1b" "0000$DTW$$ATW$$MTW$$ETW$$CLS$$TWW$^M|#\r\n",
+    "!|2P1000009080003|c05|B00000807|2C100000000000000908000000|*|2p1000|",
+    "!|2P1000006020003|2P2000003020001|2C100000000200000000400000|2s200|E|",
     "!|2P10A0K322I00000000|2C100000000000000000000000|2C12Q073A0E00U0S120Z000000|",
     "!|2s100|2s201|2s300|2p0200|2s202|2p2200|2s001|",
     "!|2s100|c05|m1117|2P10K0U1E1O00000000|2s000|2s100|2P10K0U1E1O00020000|",
@@ -186,6 +188,7 @@ static size_t build_long(char *out, size_t cap, char cmd, int nargs, int cont) {
 }
 
 int main(int argc, char **argv) {
+    static uint8_t ports[8192];
     static char buf[4096];
     /* Opcodes that take long argument runs or free text — the ones whose
      * payload can approach or exceed the accumulator. */
@@ -238,6 +241,7 @@ int main(int argc, char **argv) {
         draw_init(fb, W, W, H);
         rip_init_first(&s);
         /* Vary host capabilities independently without consuming input. */
+        if ((iter & 32) && !rip_set_port_storage(&s, ports, sizeof(ports))) return 1;
         s.tw_use_cells = (iter & 1) != 0;
         s.field_order_enabled = (iter & 2) != 0;
         s.text_alignment_enabled = (iter & 4) != 0;
@@ -250,7 +254,7 @@ int main(int argc, char **argv) {
         (void)rip_field_key_state(&s, 'A', false);
         rip_session_reset(&s);
         if (s.field_order_enabled || s.text_alignment_enabled ||
-            s.clipboard_slots_enabled || s.articles) {
+            s.clipboard_slots_enabled || s.articles || s.port_storage || draw_get_fb() != fb) {
             printf("SESSION RESET FAILED at iteration %ld\n", iter);
             return 1;
         }

@@ -45,6 +45,11 @@ design/bbs-land-alignment.md
 # Assistant tooling for working on this repo, not part of the library.
 .claude/
 
+# Local assistant commands, downstream research and installed reference kits.
+/.agents/
+/docs/research/
+/reference/
+
 # Generated Python bytecode.
 __pycache__/
 *.py[cod]

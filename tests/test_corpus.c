@@ -33,6 +33,10 @@
 static uint8_t fb_backing[GUARD + W * H + GUARD];
 static uint8_t *fb = fb_backing + GUARD;
 
+#define PORT_BYTES 2000000
+static uint8_t port_backing[GUARD + PORT_BYTES + GUARD];
+static int enable_ports;
+
 static uint16_t palette[256];
 static int tests_run = 0;
 static int tests_passed = 0;
@@ -65,7 +69,9 @@ static int guards_intact(void) {
     size_t i;
 
     for (i = 0; i < GUARD; i++)
-        if (fb_backing[i] != 0xA5 || fb_backing[GUARD + W * H + i] != 0xA5)
+        if (fb_backing[i] != 0xA5 || fb_backing[GUARD + W * H + i] != 0xA5 ||
+            (enable_ports && (port_backing[i] != 0xA5 ||
+                              port_backing[GUARD + PORT_BYTES + i] != 0xA5)))
             return 0;
     return 1;
 }
@@ -140,6 +146,16 @@ static int replay(const char *path, const char **why,
     }
 
     init_fixture(&s, &ctx);
+    if (enable_ports) {
+        memset(port_backing, 0xA5, GUARD);
+        memset(port_backing + GUARD + PORT_BYTES, 0xA5, GUARD);
+        if (!rip_set_port_storage(&s, port_backing + GUARD, PORT_BYTES)) {
+            psram_arena_destroy(&s.psram_arena);
+            free(data);
+            *why = "could not bind port storage";
+            return 0;
+        }
+    }
     for (i = 0; i < n; i++)
         rip_process(&s, &ctx, data[i]);
 
@@ -241,14 +257,17 @@ static int replay(const char *path, const char **why,
         return 0;
     }
 
+    if (enable_ports) rip_session_reset(&s);
     if (s.psram_arena.base)
         psram_arena_destroy(&s.psram_arena);
     free(data);
     return 1;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
     size_t i;
+    enable_ports = argc == 2 && strcmp(argv[1], "--ports") == 0;
+    if (argc != 1 && !enable_ports) return 2;
 
     printf("RIPlib corpus replay\n");
 

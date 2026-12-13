@@ -23,17 +23,8 @@
  *     'R'  Host-triggered screen refresh
  *     'c'  Chord drawing (lowercase -- 'C' is now PORT_COPY)
  *
- * Port implementation notes (single-framebuffer architecture):
- *
- *   The driver supports shared-screen and offscreen ports; RIPlib runs
- *   against a single shared framebuffer with no off-screen surfaces.
- *   The port system instead:
- *     - Stores per-port cursor and viewport state
- *     - Saves/restores that state without changing the graphics style
- *     - Applies the new port's viewport as the hardware clip rectangle
- *       via draw_set_clip()
- *     - draw_copy_rect() implements port-to-port pixel copy within the
- *       single shared framebuffer
+ * Port selection restores the cursor and clip independently from the
+ * graphics style. Hosts can supply a bounded area for independent bitmaps.
  *
  * Copyright (c) 2026 SimVU (Brad Hawthorne)
  * Licensed under the MIT License. See LICENSE.
@@ -45,6 +36,7 @@
 #include "bgi_font.h"
 #include "rip_meganum.h"
 #include "rip_clipboard.h"
+#include "rip_internal.h"
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
@@ -110,46 +102,70 @@ static uint8_t rip2_nearest_palette_index(const ripscrip2_state_t *s,
     return (uint8_t)best_idx;
 }
 
-static void rip2_copy_scaled(rip_state_t *rs,
-                             int16_t sx, int16_t sy,
-                             int16_t sw, int16_t sh,
-                             int16_t dx, int16_t dy,
-                             int16_t dw, int16_t dh,
+static rip_surface_t port_surface(const rip_port_t *p) {
+    if (!p->pixels) return rip_master_surface();
+    return (rip_surface_t){p->pixels, p->pixel_width, p->pixel_width, p->pixel_height};
+}
+
+/* Destination is bound. Preserve sampling phase when clipping wide or
+ * wrapped rectangles. Read distinct bitmaps one row at a time, snapshot
+ * overlapping samples before the first write on the same bitmap. */
+static void rip2_copy_scaled(rip_state_t *rs, rip_surface_t src,
+                             int32_t sx, int32_t sy, uint16_t sw, uint16_t sh,
+                             int32_t dx, int32_t dy, uint16_t dw, uint16_t dh,
                              uint8_t write_mode) {
-    size_t bytes;
-    uint8_t *scratch;
+    if (!src.pixels || !src.width || !src.height) return;
+    bool same = src.pixels == draw_get_fb();
+    draw_clip_state_t clip;
+    draw_save_clip(&clip);
+    int32_t left = dx < clip.x0 ? clip.x0 : dx;
+    int32_t top = dy < clip.y0 ? clip.y0 : dy;
+    int32_t right = dx + dw, bottom = dy + dh;
+    if (right > clip.x1 + 1) right = clip.x1 + 1;
+    if (bottom > clip.y1 + 1) bottom = clip.y1 + 1;
+    if (left >= right || top >= bottom || sx >= src.width || sy >= src.height) return;
 
-    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
-        return;
-    if (write_mode > DRAW_MODE_NOT)
-        return;
-
-    if (sw == dw && sh == dh && write_mode == DRAW_MODE_COPY) {
-        int32_t left = dx, top = dy, right = (int32_t)dx + dw, bottom = (int32_t)dy + dh;
-        if (left < draw_get_clip_x0()) left = draw_get_clip_x0();
-        if (top < draw_get_clip_y0()) top = draw_get_clip_y0();
-        if (right > (int32_t)draw_get_clip_x1() + 1) right = (int32_t)draw_get_clip_x1() + 1;
-        if (bottom > (int32_t)draw_get_clip_y1() + 1) bottom = (int32_t)draw_get_clip_y1() + 1;
-        if (left >= right || top >= bottom) return;
-        /* Clip paired source/destination coordinates before the memmove path;
-         * native COPY needs no temporary allocation even for a tiny viewport. */
-        draw_copy_rect((int16_t)(sx + left - dx), (int16_t)(sy + top - dy),
-                       (int16_t)left, (int16_t)top, (int16_t)(right - left), (int16_t)(bottom - top));
+    if (same && sw == dw && sh == dh && write_mode == DRAW_MODE_COPY) {
+        /* draw_copy_rect clips both sides to the framebuffer and handles
+         * overlap. Reject a paired origin outside the frame before narrowing. */
+        sx += left - dx;
+        sy += top - dy;
+        if (sx >= src.width || sy >= src.height) return;
+        draw_copy_rect((int16_t)sx, (int16_t)sy, (int16_t)left, (int16_t)top,
+                       (int16_t)(right - left), (int16_t)(bottom - top));
         return;
     }
 
-    bytes = (size_t)(uint16_t)sw * (size_t)(uint16_t)sh;
-    if (bytes == 0 || bytes > RIP_CLIPBOARD_MAX)
-        return;
-    /* Source rectangles may cross the framebuffer edge. The capture
-     * leaves those cells untouched, so initialize them before scaling. */
-    scratch = (uint8_t *)calloc(bytes, 1);
-    if (!scratch)
-        return;
+    /* Use the D-40 sample rule on the full D-42 rectangles. Samples
+     * outside the physical source surface have no pixels to transfer. */
+    bool direct = abs((int)sw - dw) <= 1 && abs((int)sh - dh) <= 1;
+    while (right > left && sx + rip_gdi_sample((uint16_t)(right - 1 - dx), sw, dw, direct) >= src.width)
+        --right;
+    while (bottom > top && sy + rip_gdi_sample((uint16_t)(bottom - 1 - dy), sh, dh, direct) >= src.height)
+        --bottom;
+    if (left >= right || top >= bottom) return;
 
-    draw_save_region(sx, sy, sw, sh, scratch);
-    rip_blit_pixels_gdi(rs, dx, dy, scratch, (uint16_t)sw, (uint16_t)sh,
-                         dw, dh, write_mode);
+    int16_t w = (int16_t)(right - left), h = (int16_t)(bottom - top);
+    bool snapshot = same && sx < right && sy < bottom && sx + sw > left && sy + sh > top &&
+                    !(sx == dx && sy == dy && sw == dw && sh == dh);
+    size_t bytes = (size_t)w * (snapshot ? (size_t)h : 1u);
+    if (bytes > RIP_CLIPBOARD_MAX) return;
+    uint8_t *scratch = (uint8_t *)malloc(bytes);
+    if (!scratch) return;
+    for (int y = 0; y < h; ++y) {
+        size_t py = (size_t)sy + rip_gdi_sample((uint16_t)(top - dy + y), sh, dh, direct);
+        uint8_t *row = scratch + (snapshot ? (size_t)y * w : 0);
+        for (int x = 0; x < w; ++x) {
+            size_t px = (size_t)sx + rip_gdi_sample((uint16_t)(left - dx + x), sw, dw, direct);
+            row[x] = src.pixels[py * src.pitch + px];
+        }
+        if (!snapshot)
+            rip_blit_pixels_gdi(rs, (int16_t)left, (int16_t)(top + y), row,
+                                (uint16_t)w, 1, w, 1, write_mode);
+    }
+    if (snapshot)
+        rip_blit_pixels_gdi(rs, (int16_t)left, (int16_t)top, scratch,
+                            (uint16_t)w, (uint16_t)h, w, h, write_mode);
     free(scratch);
 }
 
@@ -304,14 +320,15 @@ static void port_load_state(rip_state_t *rs, uint8_t idx)
 
     rs->draw_x       = p->draw_x;
     rs->draw_y       = p->draw_y;
-    /* Sync rip_state_t viewport from port */
-    rs->vp_x0 = p->vp_x0;
-    rs->vp_y0 = p->vp_y0;
-    rs->vp_x1 = p->vp_x1;
-    rs->vp_y1 = p->vp_y1;
-
-    /* Apply viewport as hardware clip rectangle */
-    draw_set_clip(p->vp_x0, p->vp_y0, p->vp_x1, p->vp_y1);
+    /* Keep logical endpoints for |2C. Limit the active clip to the
+     * selected device before narrowing to drawing coordinates. */
+    int16_t width = p->pixels ? (int16_t)p->pixel_width : 640;
+    int16_t height = p->pixels ? (int16_t)p->pixel_height : 400;
+    rs->vp_x0 = p->vp_x0 > width ? width : p->vp_x0;
+    rs->vp_y0 = p->vp_y0 > height ? height : p->vp_y0;
+    rs->vp_x1 = (int16_t)(p->vp_x1 >= width ? width - 1 : p->vp_x1);
+    rs->vp_y1 = (int16_t)(p->vp_y1 >= height ? height - 1 : p->vp_y1);
+    rip_apply_viewport(rs);
 
     /* Legacy diagnostic mirrors are snapshots, not independent styles. */
     port_save_state(rs, idx);
@@ -407,6 +424,58 @@ void rip_style_reset_windows(rip_state_t *rs) {
     rs->rip2_state.cur_style_slot = 0;
 }
 
+bool rip_set_port_storage(rip_state_t *s, uint8_t *buffer, size_t bytes) {
+    if (!s || (buffer == NULL) != (bytes == 0) || bytes > PTRDIFF_MAX)
+        return false;
+    for (unsigned i = 1; i < RIP_MAX_PORTS; ++i)
+        if (s->ports[i].pixels) return false;
+    if (buffer) {
+        rip_surface_t m = rip_master_surface();
+        uintptr_t a = (uintptr_t)buffer, b = (uintptr_t)m.pixels;
+        uintptr_t state = (uintptr_t)s;
+        if (bytes > UINTPTR_MAX - a ||
+            (a <= state ? state - a < bytes : a - state < sizeof(*s)) ||
+            (m.pixels && (a <= b ? b - a < bytes : a - b < (size_t)m.pitch * m.height)))
+            return false;
+    }
+    s->port_storage = buffer;
+    s->port_storage_size = bytes;
+    return true;
+}
+
+/* First fit in the supplied workspace. Each collision skips at least
+ * one live bitmap, and deletion releases space by clearing its slot. */
+static bool port_allocate_bitmap(rip_state_t *s, rip_port_t *p,
+                                 int width, int height) {
+    if (width <= 0 || height <= 0 || width > INT16_MAX || height > INT16_MAX ||
+        (size_t)width > s->port_storage_size / (size_t)height) return false;
+    size_t bytes = (size_t)width * (size_t)height;
+    size_t pos = 0;
+    while (pos <= s->port_storage_size - bytes) {
+        unsigned i;
+        for (i = 1; i < RIP_MAX_PORTS; ++i) {
+            const rip_port_t *other = &s->ports[i];
+            if (!other->pixels) continue;
+            size_t start = (size_t)(other->pixels - s->port_storage);
+            size_t end = start + (size_t)other->pixel_width * other->pixel_height;
+            if (pos < end && pos + bytes > start) {
+                pos = end;
+                break;
+            }
+        }
+        if (i == RIP_MAX_PORTS) {
+            p->pixels = s->port_storage + pos;
+            p->pixel_width = (uint16_t)width;
+            p->pixel_height = (uint16_t)height;
+            memset(p->pixels, s->palette[0], bytes);
+            p->vp_x1 = width - 1;
+            p->vp_y1 = height - 1;
+            return true;
+        }
+    }
+    return false;
+}
+
 /*
  * port_set_defaults -- initialize a newly-allocated port's drawing state
  * to the RIPscrip v1.54 defaults (matching DLL RIP_SetDefaultSettings).
@@ -474,12 +543,36 @@ static bool rip_port_create(rip_state_t *rs, uint8_t idx,
     p->allocated = true;
     if (rs->port_query[idx].text) rs->port_query[idx].text[0] = '\0';
 
-    /* Scale EGA (640x350) viewport to card (640x400) pixel coords */
-    clamp_ega_rect(&x0, &y0, &x1, &y1);
-    p->vp_x0 = x0;
-    p->vp_y0 = scale_y(y0);
-    p->vp_x1 = x1;
-    p->vp_y1 = scale_y1(y1);
+    if ((port_flags & 1) && rs->port_storage) {
+        if (port_allocate_bitmap(rs, p, x1 - x0, scale_y(y1) - scale_y(y0)))
+            return true;
+        /* D-43: replacement already consumed the old slot. Reselecting
+         * a deleted active slot creates a default shared port. */
+        if (idx != rs->active_port) {
+            memset(p, 0, sizeof(*p));
+            return false;
+        }
+        p->flags = RIP_PORT_FLAG_FULLSCREEN;
+        p->vp_x1 = 639;
+        p->vp_y1 = 399;
+        return true;
+    }
+    if (port_flags & 1) {
+        /* The legacy fallback has no independent bitmap. Its storage
+         * and allocation semantics are outside D-43 shared geometry. */
+        clamp_ega_rect(&x0, &y0, &x1, &y1);
+        p->vp_x0 = x0;
+        p->vp_y0 = scale_y(y0);
+        p->vp_x1 = x1;
+        p->vp_y1 = scale_y1(y1);
+    } else {
+        /* D-43: floor both endpoints, then form unsigned 16-bit
+         * differences. Convert the exclusive ends to inclusive once. */
+        p->vp_x0 = x0;
+        p->vp_y0 = scale_y(y0);
+        p->vp_x1 = (int32_t)x0 + (uint16_t)(x1 - x0) - 1;
+        p->vp_y1 = (int32_t)p->vp_y0 + (uint16_t)(scale_y(y1) - p->vp_y0) - 1;
+    }
 
     /* CORRECTED.  This used to set FULLSCREEN from wire bit 2 and PROTECTED
      * from wire bit 3, which are '|2s' RIP_SwitchPort's bit meanings applied
@@ -500,9 +593,7 @@ static bool rip_port_create(rip_state_t *rs, uint8_t idx,
      * correctly the invented bits would start firing.
      *
      * D-41 recovers bit 0: it allocates an independent offscreen surface
-     * and resets its origin to zero. RIPlib still uses a shared framebuffer.
-     * D-42 records the resulting FONTS/SPECLEFX rendering boundary; passing
-     * corpus replay does not prove correct offscreen rendering.
+     * and resets its origin to zero when a host supplies port storage.
      *
      * '|2s' bits 2 and 3 remain protect/unprotect: that handler really does
      * test bl,4 and test bl,8, and RIPlib matches it. */
@@ -686,13 +777,25 @@ static void rip_port_copy(rip_state_t *rs,
         rip2_copy_rect_empty(source) || rip2_copy_rect_empty(dest)) return;
     int32_t sw = source.right - source.left, sh = source.bottom - source.top;
     int32_t dw = dest.right - dest.left, dh = dest.bottom - dest.top;
-    if (source.left < INT16_MIN || source.top < INT16_MIN ||
-        dest.left < INT16_MIN || dest.top < INT16_MIN ||
-        source.right > INT16_MAX || source.bottom > INT16_MAX ||
-        dest.right > INT16_MAX || dest.bottom > INT16_MAX ||
-        sw > INT16_MAX || sh > INT16_MAX || dw > INT16_MAX || dh > INT16_MAX) return;
-    rip2_copy_scaled(rs, (int16_t)source.left, (int16_t)source.top, (int16_t)sw, (int16_t)sh,
-                     (int16_t)dest.left, (int16_t)dest.top, (int16_t)dw, (int16_t)dh, write_mode);
+    if (source.left < 0 || source.top < 0 || dest.left < 0 || dest.top < 0 ||
+        sw > UINT16_MAX || sh > UINT16_MAX || dw > UINT16_MAX || dh > UINT16_MAX) return;
+    const rip_port_t *active = &rs->ports[rs->active_port];
+    const rip_port_t *dst = &rs->ports[dst_idx];
+    bool rebind = dst->pixels != active->pixels;
+    draw_clip_state_t saved;
+    if (rebind) {
+        /* |2C already trimmed the destination to its own port. Never
+         * impose an unrelated device's active clip on these writes. */
+        draw_save_clip(&saved);
+        rip_select_surface(dst->pixels, dst->pixel_width, dst->pixel_height);
+    }
+    rip2_copy_scaled(rs, port_surface(&rs->ports[src_idx]),
+                     source.left, source.top, (uint16_t)sw, (uint16_t)sh,
+                     dest.left, dest.top, (uint16_t)dw, (uint16_t)dh, write_mode);
+    if (rebind) {
+        rip_select_surface(active->pixels, active->pixel_width, active->pixel_height);
+        draw_restore_clip(&saved);
+    }
 }
 
 
@@ -799,7 +902,7 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
 
     /* ── !|2s -- RIP_SWITCH_PORT ───────────────────────────────────
      *
-     * Wire format: !|2s<port_num:1><flags:2><reserved:3>|
+     * Wire format: !|2s<port_num:1><flags:2>|
      *
      * port_num: 0-35
      * flags (2-digit MegaNum, OR of):

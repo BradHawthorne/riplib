@@ -24,6 +24,21 @@
 
 #include <stddef.h>
 #include "ripscrip.h"
+#include "drawing.h"
+#include "rip_surface.h"
+
+/* draw_set_clip sorts endpoints. Preserve a genuinely empty viewport
+ * across port selection, style changes and drawing-state restoration. */
+static inline void rip_apply_viewport(const rip_state_t *s) {
+    const rip_port_t *p = &s->ports[s->active_port];
+    rip_select_surface(p->pixels, p->pixel_width, p->pixel_height);
+    if (s->vp_x1 < s->vp_x0 || s->vp_y1 < s->vp_y0) {
+        const draw_clip_state_t empty = {0, 0, -1, -1};
+        draw_restore_clip(&empty);
+    } else {
+        draw_set_clip(s->vp_x0, s->vp_y0, s->vp_x1, s->vp_y1);
+    }
+}
 
 /* Bounded strlen — like POSIX strnlen but defined here so the library
  * doesn't depend on _POSIX_C_SOURCE or platform-specific availability.

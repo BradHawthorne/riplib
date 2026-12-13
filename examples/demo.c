@@ -8,6 +8,10 @@
 #include "drawing.h"
 #include "bgi_font.h"
 #include <stdio.h>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <string.h>
 
 /* Font data */
@@ -57,6 +61,9 @@ int main(void) {
     /* BGI stroke font */
     bgi_font_draw_string(&triplex, 30, 90, "Triplex Font", 12, 2, 0xFF, 0);
 
+#if defined(_WIN32)
+    if (_setmode(_fileno(stdout), _O_BINARY) == -1) return 1;
+#endif
     /* Output as PGM (grayscale image) */
     fprintf(stdout, "P5\n%d %d\n255\n", W, H);
     fwrite(fb, 1, W * H, stdout);

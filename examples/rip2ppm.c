@@ -53,14 +53,17 @@ static uint8_t *load_maf(rip_state_t *s, const char *path) {
 int main(int argc, char *argv[]) {
     bool text_cells = argc > 1 && strcmp(argv[1], "--text-cells") == 0;
     int first = text_cells ? 2 : 1;
+    bool ports = first < argc && strcmp(argv[first], "--ports") == 0;
+    if (ports) ++first;
     const char *maf_path = NULL;
     if (first < argc && strcmp(argv[first], "--maf") == 0) {
         text_cells = true;
         if (++first < argc) maf_path = argv[first++];
     }
     if (argc < first + 1 || argc > first + 2) {
-        fprintf(stderr, "Usage: %s [--text-cells] [--maf FILE] INFILE [OUTFILE]\n", argv[0]);
+        fprintf(stderr, "Usage: %s [--text-cells] [--ports] [--maf FILE] INFILE [OUTFILE]\n", argv[0]);
         fprintf(stderr, "  --text-cells  Interpret |w coordinates as RIPtel text cells\n");
+        fprintf(stderr, "  --ports       Reserve 2,000,000 bytes for independent drawing ports\n");
         fprintf(stderr, "  --maf FILE    Use a local MicroANSI 640x480 bank (implies --text-cells)\n");
         fprintf(stderr, "  INFILE  — '.rip' wire bytes, or '-' for stdin\n");
         fprintf(stderr, "  OUTFILE — '.ppm' image, or omit for stdout\n");
@@ -96,6 +99,16 @@ int main(int argc, char *argv[]) {
         return 1;
     }
 
+    uint8_t *storage = ports ? malloc(2000000) : NULL;
+    if (ports && (!storage || !rip_set_port_storage(&s, storage, 2000000))) {
+        fprintf(stderr, "Cannot reserve offscreen port storage\n");
+        if (in != stdin) fclose(in);
+        free(storage);
+        free(maf);
+        psram_arena_destroy(&s.psram_arena);
+        return 1;
+    }
+
     int c;
     while ((c = fgetc(in)) != EOF)
         rip_process(&s, &ctx, (uint8_t)c);
@@ -104,6 +117,10 @@ int main(int argc, char *argv[]) {
     if (maf) {
         rip_set_maf(&s, NULL, 0, 0, 0);
         free(maf);
+    }
+    if (storage) {
+        rip_session_reset(&s);
+        free(storage);
     }
     FILE *out;
     if (argc == first + 2) {

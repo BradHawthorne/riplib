@@ -192,19 +192,20 @@ fresh trace shows the driver used a feature. The pinned driver reports
 3.00.04. All addresses below are relative to its image base (§12.1).
 
 §DEAD.1 — Font attribute rendering (|q command, corrected):
-     The original entry below is superseded. RIPtel uses masks 4
-     and 8 for two line decorations. RIPlib draws a shadow for 8.
-     See §12 D-49 for measurements and limits on the other masks.
+     CORRECTED 2026-10-11 (D-46). The original inventory used |f
+     for this command. The |q handler stores masks 1, 2, 4 and 8
+     at style byte +0x53. Readers at RVAs 0x01A329, 0x02068F
+     and 0x03AE4D test masks 4 and 8 and pass the masked word
+     to 0x040ED0. The original "never read" claim is refuted
+     for those two masks. Masks 1 and 2 have no reader at those
+     sites, and none of the four masks is named by the instructions.
 
-     Original assessment:
-     The DLL parsed font_attrib bits (bold, italic, underline,
-     shadow) from the RIP_FONT_ATTRIB command and stored them
-     in the GFXSTYLE structure. However, the BGI stroke font
-     renderer never read or applied these bits. All text rendered
-     identically regardless of attribute settings.
-     v3.1: All four attributes are now rendered. Bold uses
-     double-stroke offset, italic uses FPU shear, underline
-     draws at baseline, shadow draws dimmed offset copy.
+     FOLLOW-UP 2026-12-12 (D-49). RIPtel uses masks 4 and 8
+     for two line decorations. Mask 4 uses a font metric. Mask 8
+     draws through horizontal text, consistent with strikeout.
+     RIPlib matches the |q update rules and retains four local
+     BGI effects. These include an offset shadow for mask 8.
+     See §8.9 for rendering details and §12 for the evidence.
 
 §DEAD.2 — BGI stroke font loading:
      The DLL loaded CHR font files into memory and parsed their

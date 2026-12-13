@@ -125,7 +125,7 @@ LEVEL 1 — Interactive (prefix '1'):
      t    REGION_TEXT            var   !|1t<justify><text>|
      E    END_TEXT               0     !|1E|
      G    SCROLL                 12    !|1G<x0><y0><x1><y1><md><ex><dy>|  (was COPY_REGION)
-     I    LOAD_ICON              var   !|1I<x><y><mode><res><clip><stretch><res><filename>|
+     I    LOAD_ICON              var   !|1I<x><y><res><mode><clip><stretch><res><filename>|
      W    WRITE_ICON             var   !|1W<res><filename>|
      A    SELECT_ARTICLE         6     !|1A<article><res>|
      w    PLAY_AUDIO             var   !|1w<mode><res><filename>|

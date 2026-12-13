@@ -1,9 +1,68 @@
-CURRENT CORRECTION (2026-09-25, D-34..45): historical claims below
+CURRENT CORRECTION (2026-12-12, D-34..51): historical claims below
 about 117 keys, a duplicate |3D, or service commands at level 3 are
 superseded. Prefix bytes prove 118 distinct keys; services use level 9.
 Global radix, icon stretch/ROP, exact brush masks and query protection
 are now implemented. D-40 supersedes the source-icon clipboard limitation
-in D-38/39. See ../crosswalk-audit.md for current boundaries.
+in D-38/39. D-46 supersedes the claim that font-attribute bits are stored
+and never read. See ../crosswalk-audit.md for current boundaries.
+
+D-51 SHARED PORT GEOMETRY AND OPTIONAL STORAGE (2026-12-12).
+
+     RIPlib now implements D-43 shared geometry, including the empty
+     and wrapped cases. The port table retains the logical extent even
+     when the display clip is empty. The D-42 shared copy fixtures now
+     define their viewports through |2P. See §5.2 and §5.5 for the host
+     memory contract and physical clipping rules.
+
+     D-41 and D-43 establish separate devices, origin reset, resource
+     calls and lifetime. Caller-owned indexed bytes, first-fit placement,
+     clearing new pixels, rejecting empty or reversed private allocations
+     and returning to the master on a window reset from a private device
+     are RIPlib choices. They do not establish Windows allocation behavior.
+
+     FONTS needs 1280×290 = 371,200 bytes. SPECLEFX needs both 936×187
+     and 936×1097 = 1,201,824 bytes in total. Tests exercise both sizes
+     and transfers beyond the master extent. The original single-buffer
+     path remains the default. D-42 measurements predate this option.
+     Native pixel equivalence and 1I's shared-origin capture are open.
+
+D-46 FONT-ATTRIBUTE MASKS 4 AND 8 ARE READ (2026-10-11).
+
+     The |q handler at RVA 0x01C799 names itself RIP_FontAttrib. It
+     rejects a protected style ("Graphics style is protected"), a value
+     above 0x0F ("Invalid font attributes"), and a system font when
+     style byte +0x24 is zero ("Font attributes not supported for system
+     fonts"). It then ORs the same four masks into the active style
+     byte at +0x53:
+
+          test bl, 1                  / or byte ptr [eax+0x53], 1
+          test byte ptr [edx], 2      / or byte ptr [edi+eax+0x53], 2
+          test byte ptr [edx], 4      / or byte ptr [edi+eax+0x53], 4
+          test byte ptr [edx], 8      / or byte ptr [ecx+eax+0x53], 8
+
+     Three readers load that dword and test only masks 4 and 8. The
+     sequence at 0x01A329, 0x02068F and 0x03AE4D is the same: test the
+     low byte for 4 and copy 4 into a local word; test for 8 and OR 8
+     into that word. Masks 1 and 2 are not tested there. When the word
+     at style +0x57 is nonzero, bits 6 and 7 of the same dword (shr 6,
+     and 3, then inc) fill a second local. At 0x01A3E0 the first local
+     is pushed, and 0x01A409 calls 0x040ED0 with a 0x68-byte argument
+     block. D-49 follows this argument through the line helper.
+
+     RIPlib still labels 0x01 bold, 0x02 italic, 0x04 underline and
+     0x08 shadow, and draws all four. Those names are not in these
+     instructions. Section 11.5's claim that the renderer never reads
+     the bits is refuted for masks 4 and 8. Masks 1 and 2 are stored
+     and have no reader at the three sites.
+
+     The offline fixture in scripts/dll-font-effects-fixtures.py uses
+     TextFixture to execute 1,920 decoded updates. It varies the
+     style's font field (0, 1, 10), protection at +0x21 (0 or 1),
+     all 16 prior masks and 20 input values (0..15, 16, 257, 1295,
+     4095). Only valid updates on an unprotected non-system font
+     add bits. Zero leaves the old mask intact. A separate |Y call
+     selecting font 0 preserved the prior mask 12. That check does
+     not load an external font. RIPlib follows these update rules.
 
 D-50 INSTALLED HELP AND SAMPLE STREAMS (2026-12-12).
 
@@ -22,6 +81,13 @@ D-49 FONT DECORATION PATHS (2026-12-12).
      passed to 0x40ED0 at 0x1A409. After glyph processing, 0x421EB
      tests the attribute word and 0x42229 calls 0x40A90. Separate
      branches at 0x40AC1 and 0x40C70 construct line geometry.
+
+     The fixture checks 128 paths across 16 masks, four internal
+     directions and two sets of synthetic metrics. For a horizontal
+     string at (100,120), width 9, height 15 and metric offset -47,
+     mask 4 requests a line from (100,122) to (110,122). Mask 8
+     requests (100,113) to (110,113). These are MoveToEx and LineTo
+     arguments captured before rasterization.
 
      In the horizontal case, mask 8 selects a line through the text,
      consistent with strikeout. The shadow in RIPlib's stroke renderer
@@ -3220,7 +3286,12 @@ LIMITS, WHICH MATTER FOR HOW FAR THIS CAN BE PUSHED.
 
 Requires reading further handler bodies:
 
-     * GFXSTYLE facing-bit offsets (bold/italic/underline/shadow)
+     * GFXSTYLE facing-bit names. D-46: |q stores masks 1, 2, 4 and 8
+       at style +0x53, and the readers at 0x01A329, 0x02068F and
+       0x03AE4D test only 4 and 8. D-49 follows the masked word
+       through 0x040ED0 to the line helper at 0x040A90. The original
+       attribute names, exact raster output with real font metrics,
+       and any separate use of masks 1 and 2 remain open.
 
      * '|;' — RESOLVED 2026-08-12.  It is RIP_PolyMarker: the handler at
        RVA 0x01E4FF names itself and validates all three of its scalar

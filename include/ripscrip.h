@@ -322,14 +322,9 @@ typedef struct {
 /* ── Drawing Ports (v2.0 / v3.0) ─────────────────────────────────── *
  *
  * The driver has 36 port slots, with shared-screen or offscreen storage.
- * RIPlib runs against a single shared framebuffer, so per-port pixel
- * data is not maintained. Ports store the cursor and viewport; graphics
- * styles are selected independently by |2Y (D-45).  All drawing targets the
- * single framebuffer; the active port's viewport becomes the clip
- * rectangle.
- * D-42 corrects port-copy coordinates/extents for the stored viewports;
- * independent offscreen storage and port-definition geometry remain open
- * (docs/spec/12-dll-provenance.md).
+ * By default the ports share the host framebuffer. rip_set_port_storage()
+ * enables independent |2P bit 0 bitmaps. Each port retains its own cursor
+ * and viewport. Graphics styles are selected independently by |2Y (D-45).
  *
  * Port 0 is permanent: full-screen viewport, cannot be deleted,
  * allocated at rip_init_first() time.
@@ -359,9 +354,16 @@ typedef struct {
     bool     allocated;          /* Port slot is in use */
     uint8_t  flags;              /* RIP_PORT_FLAG_* bitmask */
 
-    /* Viewport — pixel coordinates (Y already scaled by scale_y() from
-     * the EGA 350-row coordinate space the spec defines). */
-    int16_t  vp_x0, vp_y0, vp_x1, vp_y1;
+    /* Inclusive device bounds. A shared |2P can be empty (end = start-1)
+     * or exceed 65535 after adding a wrapped 16-bit extent to its origin.
+     * The active session's int16_t viewport is the on-screen projection. */
+    int16_t  vp_x0, vp_y0;
+    int32_t  vp_x1, vp_y1;
+
+    /* A non-null allocation is a tightly packed independent bitmap.
+     * Its dimensions do not change when |v changes the clip. */
+    uint8_t *pixels;
+    uint16_t pixel_width, pixel_height;
 
     /* Coordinate origin offset (v2.0 world-space translation; 0,0 normally) */
     int16_t  origin_x, origin_y;
@@ -794,6 +796,8 @@ struct rip_state_s {
     /* Active style fields above are authoritative until saved on switching. */
     rip_graphics_style_t styles[RIP_MAX_PORTS];
     uint8_t user_fill_pattern[8];
+    uint8_t *port_storage;
+    size_t port_storage_size;
     rip_port_t ports[RIP_MAX_PORTS];
     uint8_t    active_port;           /* Index of current active port (0-35) */
 
@@ -851,22 +855,27 @@ int8_t rip_bgi_fill_to_card(uint8_t bgi_style);
  * be UB on uninitialized memory. */
 void rip_init_first(rip_state_t *s);
 
-/* Protocol-switch activation — called every time the host's compositor
- * switches to RIPscrip.  Restores the EGA palette and marks the
- * framebuffer dirty.  Does NOT memset or touch session state. */
+/* Optional caller-owned storage for |2P flag 1. Attach after initialization.
+ * Supply a contiguous buffer disjoint from the framebuffer and session, or
+ * NULL,0 to return to shared-only rendering. A change is refused while any
+ * independent port exists. Keep the memory alive until a successful detach,
+ * rip_session_reset() or rip_init_first(). No pixel storage is allocated by
+ * RIPlib on a port request. Each pixel consumes one byte. See spec §5. */
+bool rip_set_port_storage(rip_state_t *s, uint8_t *buffer, size_t bytes);
+
+/* Select the session and restore its palette, drawing target, clip and
+ * graphics state. The host owns repaint scheduling. */
 void rip_activate(rip_state_t *s);
 
 /* Session disconnect reset — call on BBS disconnect.
  * Resets the PSRAM arena, clears mouse regions, text variables,
  * query state, icon request queue, and upload staging.
- * Does NOT re-init drawing defaults (rip_init_first already did that). */
+ * Restores default drawing state and detaches private port storage. */
 void rip_session_reset(rip_state_t *s);
 
 void rip_process(rip_state_t *s, void *ctx, uint8_t ch);
 
-/* Stateful host-event helpers for multi-session integrations.  This is
- * the complete reentrant surface: every globals-based wrapper further
- * down has a fully reentrant *_state() form declared here. */
+/* Explicit-state host events. See SESSION SAFETY before multiplexing. */
 /* Trigger a stored query on a host event: modes 1..6, slot used by 3/4.
  * Mouse handling triggers port and current-window queries automatically;
  * embedders owning additional text windows can trigger mode 4 explicitly. */
@@ -939,30 +948,14 @@ void rip_apply_palette(void);
 
 /* ── SESSION SAFETY ─────────────────────────────────────────────── *
  *
- * RIPlib is **single-session by design**.  Every public entrypoint
- * comes in two flavours:
+ * The framebuffer, drawing state and active session are shared. Serialize
+ * parser, drawing and host-event access. Explicit *_state() helpers route
+ * events to the supplied session but do not isolate the drawing device.
  *
- *   1. *_state(rip_state_t *s, ...) — explicit state, fully reentrant
- *      across distinct rip_state_t instances.  Use these in any
- *      multi-session embedding (e.g. a multi-line BBS server, an
- *      emulator with several virtual machines, a test harness
- *      running parallel sessions).
- *
- *   2. globals-based variants (rip_mouse_event_ext, rip_file_upload_*,
- *      rip_sync_date_byte, rip_sync_time_byte, rip_query_response_byte,
- *      rip_apply_palette) — operate on the **single global session**
- *      set by the most recent rip_init_first() call.  These exist for
- *      embedded targets where there really is only one BBS connection
- *      ever.  They are NOT thread-safe and they are NOT multi-session
- *      safe; calling rip_init_first(&sessionB) silently flips the
- *      global pointer away from sessionA, so any subsequent globals-
- *      based call will operate on the wrong session.
- *
- * Embedders running more than one concurrent session MUST use only
- * the *_state() variants, or serialise all calls behind a single
- * mutex.  Auditing whether this constraint should be relaxed (i.e.,
- * is multi-session a real scenario worth a breaking API change?) is
- * tracked as `design/decisions.md` candidate C-004.
+ * The legacy mouse, upload, clock, query and palette wrappers use the
+ * global session selected by rip_init_first(), rip_activate() or
+ * rip_session_reset(). When switching sessions, save the palette, bind
+ * the destination framebuffer and activate its session before processing.
  */
 
 #ifdef __cplusplus

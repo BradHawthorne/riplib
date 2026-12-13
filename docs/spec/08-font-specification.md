@@ -292,22 +292,38 @@ Example (Triplex font, scale 2):
 8.9  FONT ATTRIBUTES (v3.1)
 ---------------------------------------------------------------------
 
-RIPlib assigns four local rendering effects to RIP_FONT_ATTRIB (|q)
-for BGI stroke fonts. See §A2G.3 for implementation details.
+RIP_FONT_ATTRIB (|q) takes a two-digit mask from 0 through 15.
+RIPtel and RIPlib combine it with the current style by bitwise OR.
+They leave the mask unchanged on a protected style, on system font
+0, or for an out-of-range argument. Selecting font 0 with |Y keeps
+the previous mask, though bitmap graphics text ignores it.
 
-     BOLD (0x01):      Double-stroke, +1px right offset
-     ITALIC (0x02):    X shear by top×scale/5
-     UNDERLINE (0x04): Baseline line after string
-     SHADOW (0x08):    Dimmed copy at (+1,+1) offset in RIPlib
+     !|Y01000100|q04|q08|q00|
 
-Attributes are applied by bgi_font_draw_string_ex() and only
-affect stroke fonts (IDs 1-10). The bitmap font ignores attributes.
+Starting with a fresh style, this selects font 1, sets masks 4
+and 8, and leaves 12 active. The final zero adds no bits. To scope
+an effect in RIPlib, save and restore the style with its |^ and |~
+extension, or switch to a separate graphics style with |2Y.
+
+RIPlib's bgi_font_draw_string_ex() applies these local effects
+when the selected BGI stroke font is available.
+
+     BOLD (0x01)       Additional copy one pixel to the right
+     ITALIC (0x02)     Add scaled Y divided by 4 to each stroke X,
+                       using integer division before rotation
+     UNDERLINE (0x04)  Line at origin Y + 2 for horizontal text
+                       or origin X - 2 for vertical text
+     SHADOW (0x08)     Dimmed copy at (+1,+1) for horizontal text
+                       or (0,+1) for vertical text
 
 RIPtel 3.00.04 uses masks 4 and 8 for separate line decorations.
-For horizontal text, mask 8 draws through the text, consistent with
-strikeout. Its tested path supplies no evidence for a shadow or for
-the effects of masks 1 and 2. See §12 D-49 for the limits of the
-geometry tests.
+Mask 4 uses a font metric. For horizontal text, mask 8 draws through
+the text, consistent with strikeout. The traced line helper receives
+neither mask 1 nor 2. This leaves their other possible uses open.
+See §12 D-46 and D-49. The offline test in
+scripts/dll-font-effects-fixtures.py checks updates to the style
+byte and line coordinates using synthetic metrics. It does not
+compare the original glyph rasters with RIPlib's BGI fonts.
 
 
 ---------------------------------------------------------------------

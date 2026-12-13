@@ -664,11 +664,12 @@ rather than a slogan.
      D-42 fixes 2C relative coordinates, exclusive extents, floor rounding,
      all-zero destination scaling, rejection and trimming for the stored
      viewport geometry. Fifty driver-derived shared-port fixtures pass all
-     five ROPs and invalid mode 5. Viewport setup is injected equivalently;
-     this is not proof that 2P currently creates matching viewports.
+     five ROPs and invalid mode 5. The wire tests now define both shared
+     viewport configurations with |2P before executing each |2C case.
 
-     Status: PARTIAL. Independent offscreen storage, 2P definition geometry
-     and 1I's shared-origin capture quirk remain open. FONTS and SPECLEFX
+     Status: PARTIAL. Independent storage is opt-in via rip_set_port_storage
+     (§5.2, D-51). The 1I shared-origin capture quirk remains open.
+     FONTS and SPECLEFX
      request surfaces larger than RIPlib's display; their foreground metrics
      change under the corrected copy semantics, with rendering parity still
      unproven. D-42 records exact deltas and source dimensions. These fixes
@@ -683,11 +684,18 @@ rather than a slogan.
      Runtime checks compare 32 wire steps against native lifetime metadata,
      plus query cleanup, state restoration and invalid/truncated inputs.
 
-     VERIFIED BOUNDARY: native 2P geometry and failure fixtures record
-     unbounded shared rectangles, unsigned wrapped dimensions and loss of
-     old storage before replacement allocation. RIPlib's bounded geometry,
-     active-definition synchronization and absent offscreen storage remain
-     separate work. These findings change no wire widths or length gates.
+     FIXED: all nine shared definitions in port_lifecycle.json now match
+     the wire parser after conversion to inclusive bounds. Both Y endpoints
+     round down. Empty dimensions survive switching and state restoration.
+     Unsigned 16-bit dimensions can place an exclusive edge above 65535.
+     The port retains the wide rectangle while drawing uses the visible
+     intersection. Consumers must rebuild for the widened rip_port_t.
+
+     Tests cover clipped, wrapped and disjoint |2C transfers. Preserving
+     sampling phase and leaving physically absent pixels untouched are
+     RIPlib rendering choices. Native evidence covers geometry and resource
+     calls. D-51 covers optional bitmap lifetime and failure behavior.
+     No wire widths or length gates changed.
 
 14.3.13  ACTIVE REDEFINITION AND STYLE SELECTION (D-44)
 
@@ -704,8 +712,8 @@ rather than a slogan.
      Syntax widths and gates are unchanged; consumers must rebuild for the
      expanded session struct. Full font/GDI equivalence is not claimed.
 
-     OPEN: 2P geometry, independent offscreen storage, other resource-table
-     storage, and complete reset side effects remain separate boundaries.
+     OPEN: backing storage for other resource tables and full driver
+     reset behavior. For port geometry and storage see D-51.
 
 14.3.14  '|w' STANDARD TEXT WINDOW COORDINATES
 

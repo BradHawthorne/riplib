@@ -1,129 +1,80 @@
-# Correction to bbs-land/remote-imaging-protocol issue #2
+# Follow-up to bbs-land issue #2
 
-Ready to paste. The original issue reported one command where the finding
-covers six, and reported six commands where the full set is thirteen.
-Everything below is re-derivable by anyone with the driver — the script is
-in this repo and the binary is theirs to check.
+This note supersedes the August draft about [issue #2](https://github.com/bbs-land/remote-imaging-protocol/issues/2).
+It compares the RIPtel 3.00.04 driver with the
+[3.0 command reference at 2fb1772](https://github.com/bbs-land/remote-imaging-protocol/blob/2fb17724b6122a5ad5cd1df38b69b8cce3a7079f/version/3.0/ripscrip/9.0-command-reference.md).
+The findings apply to that revision. A different protocol generation
+can legitimately describe a different layout.
 
-Nothing here asks them to change anything. Their reference documents an
-earlier generation of the protocol in several places; that is a scope
-difference, not an error, and saying so is part of the report.
+The [three-way crosswalk](../docs/riptel-crosswalk.md) retains all
+116 reference entries, including 112 keyed opcodes and four names
+without an assigned opcode. Of the 84 comparable numeric layouts,
+69 agree at default field widths and **15 differ**. Twelve elided or
+variable lists remain unverified. The remaining keyed rows lack a
+comparable fixed numeric list or a matching driver opcode.
 
----
+## Eight commands differ in total numeric width
 
-**Title:** Correction and expansion of #2 — the Switch\* finding covers six commands, not one
+The original finding about `|2s` applies to six switch commands.
+Each driver record contains a one-digit selector and a two-digit
+flags field. Slots 123 and 128 account for two other width differences.
 
-Following up on my own issue #2, which understates itself in two ways. I
-had only checked `|2s` when I filed it.
+| Command | Driver slot | Driver widths | Reference widths | Driver / reference total |
+| --- | ---: | --- | --- | --- |
+| `\|2A` SwitchPalette | 111 | `1 2` | `2` | 3 / 2 |
+| `\|2B` SwitchButtonStyle | 112 | `1 2` | `2` | 3 / 2 |
+| `\|2E` SwitchEnvironment | 114 | `1 2` | `2` | 3 / 2 |
+| `\|2s` SwitchPort | 118 | `1 2` | `1 2 3` | 3 / 6 |
+| `\|2T` SwitchTextWindow | 119 | `1 2` | `1 1` | 3 / 2 |
+| `\|2Y` SwitchStyle | 121 | `1 2` | `1 1` | 3 / 2 |
+| `\|3e` Baud emulation | 123 | `2` | `4` | 2 / 4 |
+| `\|9U` Begin encoded stream | 128 | `2 4` | `2 8` | 6 / 10 |
 
-## 1. The Switch\* finding is six commands, not one
+The 35-scene inventory has two examples of `|2s`. Both use three
+digits (`!|2s000`, `!|2s100`). A decoder expecting six digits may
+reject the command or read past its delimiter. The effect depends on
+how it handles framing.
+RIPlib previously read four digits for `|3e` when available. It now
+reads the single two-digit argument recorded at slot 123.
 
-Slots 111, 112, 114, 118, 119 and 121 all record the same shape —
-`mega1 + mega2`, **three characters**:
+## Seven commands divide the same width differently
 
-| cmd | name | dispatch record | chars | reference | chars |
-|-----|------|-----------------|-------|-----------|-------|
-| `\|2A` | RIP_SwitchPalette | `mega1, mega2` | 3 | `2` | 2 |
-| `\|2B` | RIP_SwitchButtonStyle | `mega1, mega2` | 3 | `2` | 2 |
-| `\|2E` | RIP_SwitchEnvironment | `mega1, mega2` | 3 | `2` | 2 |
-| `\|2T` | RIP_SwitchTextWindow | `mega1, mega2` | 3 | `1 1` | 2 |
-| `\|2Y` | RIP_SwitchStyle | `mega1, mega2` | 3 | `1 1` | 2 |
-| `\|2s` | RIP_SwitchPort | `mega1, mega2` | 3 | `1 2 3` | 6 |
+`XY` uses the negotiated coordinate width. Totals below assume its
+default of two digits. ESC denotes the byte 0x1B. The driver passes
+trailing strings separately from the numeric array.
 
-`|2s` is the only member that appears in the shipped corpus at all, and all
-three occurrences are three characters: `!|2s000`, `!|2s002`, `!|2s100`.
-The other five rest on the shared record shape rather than on independent
-observation — worth stating, since it is one line of evidence and not two.
-
-The totals differ, so this desynchronises rather than just mis-decodes: a
-consumer following the six-character `|2s` layout over-consumes three bytes
-and loses the remainder of the frame.
-
-## 2. One more command in the same class: `|3e`
-
-`|3e` RIP_BAUD_EMULATION also differs in total. Slot 123 records a single
-`mega2` — two characters — against `rate:4`. The handler at RVA `0x038BE1`
-loads exactly one argument (`mov edi,[eax]`) and stores it; there is no
-second field to read.
-
-**This one cut against us too.** RIPlib preferred a `mega4` whenever four
-characters were available, which is the same reading as `rate:4` and is
-almost certainly the 2.0 draft's. We were wrong for longer than you were,
-and we corrected it on 2026-08-12.
-
-That makes **seven** commands whose totals differ.
-
-## 3. Six more where the total agrees but the subdivision differs
-
-These stay in sync; individual fields decode wrong.
-
-| cmd | dispatch record | reference | chars |
-|-----|-----------------|-----------|-------|
+| Command | Driver widths | Reference widths | Total |
+| --- | --- | --- | ---: |
 | `\|1I` | `XY XY 1 1 1 1 1` | `XY XY 2 1 1 1` | 9 |
 | `\|1M` | `2 XY XY XY XY 1 1 2 3` | `2 XY XY XY XY 1 1 5` | 17 |
 | `\|1R` | `2 6` | `8` | 8 |
 | `\|1T` | `XY XY XY XY 1 1` | `XY XY XY XY 2` | 10 |
 | `\|1w` | `1 3` | `4` | 4 |
 | `\|2W` | `1 XY XY XY XY 2 2` | `1 XY XY XY XY 4` | 13 |
+| `\|9ESC` | `1 1 2 2 2` | `1 1 2 4` | 8 |
 
-Four of the six merge two adjacent **reserved** fields into one, which is
-harmless while both are zero and wrong the moment either is not. For `|1M`
-and `|1T` in particular the difference is inert in practice — same wire
-bytes, and neither implementation reads those fields.
+Three examples illustrate why the distinction matters.
 
-`|1I` is the one with a real edge: reading the first two single digits as
-one 2-digit mode spans the record's `args[2]` and `args[3]`, and agrees only
-while `args[3]` is zero.
+- `|1I` uses a reserved digit followed by a mode digit. The driver
+  reads mode from `args[3]`. Combining the two digits gives the
+  same numeric value only when the first digit, `args[2]`, is zero.
+- `|1M` has separate `clk` and `clr` digits, as the reference states.
+  RIPtel 3.x reads a two-digit hotkey from the first two of the five
+  digits reserved in 1.54. Three reserved digits follow. At the default coordinate
+  width, the text offset stays at 17. See [§3.2](../docs/spec/03-level1-interactive.md).
+- `|1T` checks the column and article independently. The tail `31`
+  defines column 3 of article 1. Both selectors affect text flow.
+  The separate `|1A` command selects an article. Slot 86 names it
+  `RIP_SelectArticle` and records two digits plus four reserved digits.
 
-## 4. Where your reference was right and we were not
+## Reproduction and limits
 
-Worth recording, since #2 read one-directionally.
+The [audit report](../docs/crosswalk-audit.md#reproduction-and-validation)
+lists the comparison commands. The [dispatch table](../docs/spec/13-dll-command-table.md)
+records the 129 rows and their literal level prefixes. Reading those
+prefixes brought the Level 9 differences into the comparison.
 
-- **`|1M` clk/clr.** Your `1 1` split of `args[5]`/`args[6]` matches the
-  driver and the 1.54 spec's `invertable`/`resetafter`. RIPlib read those
-  two single digits as one 2-digit hotkey and took its flag bits from a
-  reserved column. RIP_MOUSE carries no hotkey field at all. Your reference
-  was closer to the driver than our code was.
-
-- **`|1A`.** Your reference carries a row titled "1A (unidentified)",
-  noting "6 digits observed (layout unresolved)". The handler at RVA
-  `0x00DC58` pushes both `Invalid article number` and `RIP_SelectArticle()`
-  — it names itself. Its entry records `mega2 + mega4` = 6 characters,
-  matching your corpus observation exactly. Offered as a resolution to one
-  of yours.
-
-- **`|F` RIP_FILL.** Your `x:XY y:XY border:CM` is the correct wire layout
-  and we implement it. The dispatch record shows `argc=0` because the
-  handler pointer `0x01B2FD` is a bare `ret`; `0x01B2FE` is `|G`'s real
-  prologue. **The 3.0 driver stubs out flood fill.** That explains the
-  anomaly rather than changing any signature.
-
-## Method
-
-- Binary: `RIPSCRIP.DLL`, 592,896 bytes, MD5 `bade8b1f4e467ac7ad4edb2639738d4c`,
-  from a RIPtel 3.1 install. Self-reports version 3.00.04.
-- Dispatch table at RVA `0x080820`, 129 records of 40 bytes:
-  `[+1..4]` handler, `[+15]` letter, `[+16..19]` argc, `[+20..]` type bytes.
-  Type `0xFF` = coordinate, `0xFE` = colour, anything else is a literal
-  **digit count**.
-- Command names are recovered from the handlers themselves: a handler that
-  can report an error pushes its own name string before calling the error
-  reporter.
-- Reproduce the whole comparison with
-  `python scripts/ref-compare.py <RIPSCRIP.DLL> <your-reference.md>`.
-  It prints both projects against the record and names the ten commands it
-  cannot compare because the field lists are elided (`c1:2 c2:2 ... c16:2`)
-  rather than dropping them silently.
-
-## Two caveats on our side
-
-Both were instrument faults that produced wrong findings before they were
-caught, so they are worth naming:
-
-- An elided field list yields only the pairs literally written. That once
-  reported `|Q` as a 32-vs-6 divergence where your reference in fact
-  agrees. `ref-compare.py` now names those ten commands on every run.
-- The dispatch record types only the **numeric** argument array. A trailing
-  string is passed out of band, so a field list matching the record and then
-  documenting one further variable field is correct, and the record's fixed
-  total is exactly where that string starts.
+The comparison concerns the reference's field lists. It makes no
+claim about an upstream implementation. A record alone also cannot
+establish behavior. For example, the driver handler for `|F` returns
+immediately while RIPlib implements the historical flood-fill command.

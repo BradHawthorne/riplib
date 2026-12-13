@@ -209,7 +209,8 @@ def pair(number):
 
 def check_streams(renderer):
     # SUB (0x1a) and CRLF must reach the parser intact, including on Windows.
-    wire = b"!|*|w00000A0A10|\rA\x1aB\r\nC"
+    # Include a version probe to detect reply bytes leaking into PPM output.
+    wire = b"\x1b[!\r!|*|w00000A0A10|\rA\x1aB\r\nC"
     cmd = [str(renderer), "--text-cells"]
     with tempfile.TemporaryDirectory() as work:
         source, dest = Path(work) / "stream.rip", Path(work) / "stream.ppm"

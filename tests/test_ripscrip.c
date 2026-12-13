@@ -318,12 +318,15 @@ static void test_port_copy_driver_rectangles(void) {
     init_fixture(&s, &ctx);
     for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
         original[y * W + x] = (uint8_t)(x * 13 + y * 29);
-    s.ports[1].allocated = true;
     for (size_t f = 0; f < sizeof(port_copy_fixtures) / sizeof(port_copy_fixtures[0]); f++) {
         const int16_t *p = port_copy_fixtures[f].port;
         const int16_t *b = port_copy_fixtures[f].blit;
-        s.ports[1].vp_x0 = p[0]; s.ports[1].vp_y0 = p[1];
-        s.ports[1].vp_x1 = (int16_t)(p[2] - 1); s.ports[1].vp_y1 = (int16_t)(p[3] - 1);
+        /* Create the two measured viewports on the wire before |2C. */
+        feed_script(&s, &ctx, p[0] ? "!|2P10A0K322I00000000|" : "!|2P100002S1Y00000000|");
+        if (s.ports[1].vp_x0 != p[0] || s.ports[1].vp_y0 != p[1] ||
+            s.ports[1].vp_x1 + 1 != p[2] || s.ports[1].vp_y1 + 1 != p[3]) {
+            FAIL("wire |2P did not reproduce driver port"); return;
+        }
         for (int mode = 0; mode <= 5; mode++) {
             char command[40] = "!|2C"; int n = 4;
             memcpy(fb, original, sizeof(fb)); memcpy(expected, original, sizeof(expected));
@@ -1174,18 +1177,18 @@ static void test_scale_y_consistency_l0_l2(void) {
     rip_state_t s_p;
     comp_context_t ctx;
 
-    TEST("level-0 'v' and level-2 'P' agree on Y scaling");
+    TEST("level-0 'v' and shared '2P' use different bottom edge rules");
     /* Level 0 viewport: x0=0 y0=05 x1=02 y1=0A (EGA 2-digit) */
     init_fixture(&s_v, &ctx);
     feed_script(&s_v, &ctx, "!|v0005020A|");
     /* Level 2 port define: port=1, x0=00 y0=05 x1=02 y1=0A, flags=00 */
     init_fixture(&s_p, &ctx);
     feed_script(&s_p, &ctx, "!|2P10005020A00|");
-    if (s_v.vp_y0 == s_p.ports[1].vp_y0 &&
-        s_v.vp_y1 == s_p.ports[1].vp_y1)
+    if (s_v.vp_y0 == 5 && s_p.ports[1].vp_y0 == 5 &&
+        s_v.vp_y1 == 12 && s_p.ports[1].vp_y1 == 10)
         PASS();
     else
-        FAIL("scale_y diverges between Level 0 and Level 2");
+        FAIL("inclusive ceiling viewport or exclusive floor port changed");
 }
 
 static void test_bgi_fill_mapping(void) {
@@ -4078,12 +4081,271 @@ static void test_l2_port_define(void) {
     /* port=1 x0=00 y0=0A(10) x1=14(40) y1=0U(30) flags=00 */
     feed_script(&s, &ctx, "!|2P1000A140U00|");
     if (s.ports[1].allocated &&
-        s.ports[1].vp_x0 == 0  && s.ports[1].vp_x1 == 40 &&
-        s.ports[1].vp_y0 == 11 && s.ports[1].vp_y1 == 35) {
+        s.ports[1].vp_x0 == 0  && s.ports[1].vp_x1 == 39 &&
+        s.ports[1].vp_y0 == 11 && s.ports[1].vp_y1 == 33) {
         PASS();
     } else {
         FAIL("2P port viewport wrong or not allocated");
     }
+}
+
+static void test_shared_port_definitions(void) {
+    /* tests/fixtures/port_lifecycle.json, nine D-43 definitions with
+     * offscreen=0. Expected rectangles are exclusive device coordinates. */
+    static const struct { const char *wire; int32_t x, y, right, bottom; } cases[] = {
+        {"!|2P20A0K322I00020000|", 10, 22, 110, 102},
+        {"!|2P20000010100020000|", 0, 0, 1, 1},
+        {"!|2P20A0K0A2I00020000|", 10, 22, 10, 102},
+        {"!|2P20A0K320K00020000|", 10, 22, 110, 22},
+        {"!|2P2320K0A2I00020000|", 110, 22, 65546, 102},
+        {"!|2P20A2I320K00020000|", 10, 102, 110, 65558},
+        {"!|2P2I2A0JGB400020000|", 650, 411, 700, 457},
+        {"!|2P20000ZK7200020000|", 0, 0, 1280, 290},
+        {"!|2P20000Q0QO00020000|", 0, 0, 936, 1097}
+    };
+    rip_state_t s; comp_context_t ctx;
+    TEST("shared |2P preserves nine D-43 rectangles and clips only physical writes");
+    init_fixture(&s, &ctx);
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        feed_script(&s, &ctx, cases[i].wire);
+        feed_script(&s, &ctx, "2s000|2s200|");
+        const rip_port_t *p = &s.ports[2];
+        if (s.active_port != 2 || !p->allocated || p->vp_x0 != cases[i].x ||
+            p->vp_y0 != cases[i].y || p->vp_x1 + 1 != cases[i].right ||
+            p->vp_y1 + 1 != cases[i].bottom) {
+            FAIL("stored port differs from driver bounds"); return;
+        }
+        memset(fb, 0, sizeof(fb));
+        feed_script(&s, &ctx, "^|~|"); /* reapply graphics state, including empty clips */
+        draw_set_color(7);
+        draw_rect(0, 0, W, H, true);
+        for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+            bool inside = x >= cases[i].x && x < cases[i].right &&
+                          y >= cases[i].y && y < cases[i].bottom;
+            if (fb[y*W+x] != (inside ? 7 : 0)) {
+                FAIL("physical clip changed after switching or state restore"); return;
+            }
+        }
+    }
+    PASS();
+}
+
+static void test_shared_port_copy_edges(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|2C preserves sampling phase across wide, empty and off-display shared ports");
+    init_fixture(&s, &ctx);
+    /* Slot 1 is [638,642), 2 is [110,65546), 3 is empty, 4 is off-screen. */
+    feed_script(&s, &ctx, "!|2P1HQ00HU010000|2P232000A010000|2P3000000010000|2P4I200I7010000|");
+    for (int mode = 0; mode <= 4; ++mode) {
+        char copy[] = "!|2C" "100000000" "00A000I01" "000000|";
+        copy[22] = (char)('0' + mode);
+        memset(fb, 0x51, sizeof(fb));
+        fb[638] = 7; fb[639] = 11;
+        feed_script(&s, &ctx, copy);
+        for (int i = 0; i < 8; ++i) {
+            uint8_t expected = i < 4 ? image_rop_expected(mode, i < 2 ? 7 : 11, 0x51) : 0x51;
+            if (fb[10+i] != expected) { FAIL("physical source edge changed scale"); return; }
+        }
+    }
+    memset(fb, 0x33, sizeof(fb));
+    fb[0] = 9; fb[1] = 13;
+    feed_script(&s, &ctx, "!|2C" "000000201" "200000000" "000000|");
+    if (fb[109] != 0x33 || fb[110] != 9 || fb[639] != 9 || fb[W] != 0x33) {
+        FAIL("wrapped destination was discarded or rescaled to fit"); return;
+    }
+    memset(fb, 0x33, sizeof(fb));
+    feed_script(&s, &ctx, "!|2C" "300000000" "000000401" "400000|"
+                         "2C" "400000000" "000000401" "400000|"
+                         "2C" "000000401" "300000000" "400000|"
+                         "2C" "000000401" "400000000" "400000|");
+    for (size_t i = 0; i < sizeof(fb); ++i)
+        if (fb[i] != 0x33) { FAIL("empty or disjoint transfer wrote pixels"); return; }
+    PASS();
+}
+
+static void test_offscreen_session_binding(void) {
+    rip_state_t a, b; comp_context_t ctx;
+    uint8_t storage[12];
+    TEST("session activation and embedded reset restore the master device and clip");
+    init_fixture(&a, &ctx);
+    if (rip_set_port_storage(&a, (uint8_t *)&a, sizeof(a)) ||
+        !rip_set_port_storage(&a, storage, sizeof(storage))) { FAIL("buffer binding"); return; }
+    feed_script(&a, &ctx, "!|2P1000004030003|");
+    memset(&b, 0, sizeof(b));
+    rip_init_first(&b);
+    track_arena(&b.psram_arena);
+    if (draw_get_fb() != fb || draw_get_clip_x1() != W-1) { FAIL("fresh session"); return; }
+    rip_activate(&a);
+    if (draw_get_fb() != storage || draw_get_clip_y1() != 2) { FAIL("resume"); return; }
+    feed_script(&a, &ctx, "3-0000030200$RESET$|");
+    if (a.active_port || draw_get_fb() != fb || draw_get_clip_x1() != W-1 ||
+        draw_get_clip_y1() != H-1) { FAIL("stale target after text reset"); return; }
+    feed_script(&a, &ctx, "2p1000|");
+    if (!rip_set_port_storage(&a, NULL, 0)) { FAIL("detach after delete"); return; }
+    PASS();
+}
+
+static void test_scroll_copy_viewport(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("scroll and blit respect empty and partial destination clips");
+    init_fixture(&s, &ctx);
+    fb[0] = 1; fb[1] = 2; fb[2] = 3;
+    feed_script(&s, &ctx, "!|2P1000000030002|1G000002000002|1g00000200000300|");
+    if (fb[2*W] || fb[3*W]) { FAIL("empty viewport painted"); return; }
+    feed_script(&s, &ctx, "2P1010202040002|1G000002000002|1g00000200000300|");
+    for (int y = 2; y <= 3; ++y)
+        if (fb[y*W] || fb[y*W+1] != 2 || fb[y*W+2]) {
+            FAIL("clipping lost sample position"); return;
+        }
+    PASS();
+}
+
+static void test_offscreen_storage_bounds(void) {
+    rip_state_t s; comp_context_t ctx;
+    uint8_t storage[14], other[12];
+    TEST("offscreen |2P uses both floor-scaled endpoints and an exact bounded surface");
+    init_fixture(&s, &ctx);
+    memset(storage, 0xA6, sizeof(storage));
+    if (!rip_set_port_storage(&s, storage + 1, 12)) { FAIL("attach refused"); return; }
+    /* [10,14) x [6,8) maps to width 4, height floor(64/7)-floor(48/7)=3.
+     * Scaling the difference would give only two rows. */
+    feed_script(&s, &ctx, "!|2P10A060E0800030000|");
+    const rip_port_t *p = &s.ports[1];
+    if (!p->allocated || s.active_port != 1 || p->pixels != storage + 1 ||
+        p->pixel_width != 4 || p->pixel_height != 3 ||
+        p->vp_x0 || p->vp_y0 || p->vp_x1 != 3 || p->vp_y1 != 2 ||
+        draw_get_fb() != p->pixels || draw_get_clip_x1() != 3 || draw_get_clip_y1() != 2) {
+        FAIL("offscreen origin, extent, clip or target"); return;
+    }
+    for (int i = 1; i <= 12; ++i)
+        if (storage[i] != s.palette[0]) { FAIL("uncleared allocation"); return; }
+    if (rip_set_port_storage(&s, other, sizeof(other)) || rip_set_port_storage(&s, NULL, 0)) {
+        FAIL("live surface lost its backing buffer"); return;
+    }
+    /* Paint the last pixel, then try to write past both exclusive ends. */
+    feed_script(&s, &ctx, "c05|X0302|c07|X0402|X0003|");
+    if (storage[12] != s.palette[5] || storage[0] != 0xA6 || storage[13] != 0xA6 ||
+        fb[2*W+3] || fb[2*W+4] || fb[3*W]) {
+        FAIL("offscreen drawing escaped the surface"); return;
+    }
+    feed_script(&s, &ctx, "2s000|c06|X0302|");
+    if (draw_get_fb() != fb || fb[2*W+3] != s.palette[6] || storage[12] != s.palette[5]) {
+        FAIL("master target or offscreen pixel lost on switch"); return;
+    }
+    feed_script(&s, &ctx, "2s100|");
+    rip_session_reset(&s);
+    if (s.active_port || s.ports[1].allocated || s.ports[1].pixels || draw_get_fb() != fb) {
+        FAIL("reset retained offscreen target"); return;
+    }
+    memset(storage, 0xA6, sizeof(storage));
+    feed_script(&s, &ctx, "!|2P1000004030001|");
+    if (s.ports[1].pixels) { FAIL("reset retained caller storage"); return; }
+    for (size_t i = 0; i < sizeof(storage); ++i)
+        if (storage[i] != 0xA6) { FAIL("detached buffer reused"); return; }
+    PASS();
+}
+
+static void test_offscreen_storage_reuse(void) {
+    rip_state_t s; comp_context_t ctx;
+    uint8_t storage[14];
+    TEST("offscreen first fit reuses deleted holes and preserves live neighbours");
+    init_fixture(&s, &ctx);
+    memset(storage, 0xB6, sizeof(storage));
+    if (!rip_set_port_storage(&s, storage + 1, 12)) { FAIL("attach refused"); return; }
+    feed_script(&s, &ctx, "!|2P1000002020001|2P2000002020001|2P3000002020001|");
+    if (s.ports[1].pixels != storage+1 || s.ports[2].pixels != storage+5 ||
+        s.ports[3].pixels != storage+9 || draw_get_fb() != fb) {
+        FAIL("unexpected placement or selection"); return;
+    }
+    memset(storage + 1, 0x61, 12);
+    feed_script(&s, &ctx, "2p2000|2P4000005010003|"); /* five bytes cannot fit */
+    if (s.ports[2].allocated || s.ports[4].allocated || s.ports[4].pixels ||
+        s.active_port || draw_get_fb() != fb) {
+        FAIL("failed allocation stole a slot or switched targets"); return;
+    }
+    feed_script(&s, &ctx, "2P4000002020001|");
+    if (s.ports[4].pixels != storage+5 || s.ports[3].pixels != storage+9 ||
+        storage[0] != 0xB6 || storage[13] != 0xB6) {
+        FAIL("hole not reused or neighbour moved"); return;
+    }
+    for (int i = 1; i <= 12; ++i)
+        if (storage[i] != (i >= 5 && i <= 8 ? s.palette[0] : 0x61)) {
+            FAIL("wrong region cleared on reuse"); return;
+        }
+    feed_script(&s, &ctx, "2p0000|2P5000004030001|");
+    if (s.ports[5].pixels != storage+1) { FAIL("delete-all did not free full span"); return; }
+    PASS();
+}
+
+static void test_offscreen_storage_replacement(void) {
+    rip_state_t s; comp_context_t ctx;
+    uint8_t storage[14];
+    TEST("offscreen protected refusal and failed active replacement follow D-43");
+    init_fixture(&s, &ctx);
+    memset(storage, 0x35, sizeof(storage));
+    if (!rip_set_port_storage(&s, storage + 1, 12)) { FAIL("attach refused"); return; }
+    feed_script(&s, &ctx, "!|2P1000004030003|2s101|c05|X0000|");
+    feed_script(&s, &ctx, "2P100000D010003|2p1100|");
+    if (s.active_port != 1 || !(s.ports[1].flags & RIP_PORT_FLAG_PROTECTED) ||
+        s.ports[1].pixels != storage+1 || draw_get_fb() != storage+1 || storage[1] != s.palette[5]) {
+        FAIL("protected surface was replaced or deleted"); return;
+    }
+    /* Remove protection, then fail by one byte. The old slot is gone
+     * before allocation, so reselection recreates a shared default. */
+    feed_script(&s, &ctx, "2s102|2P100000D010003|");
+    if (s.active_port != 1 || !s.ports[1].allocated || s.ports[1].pixels ||
+        !(s.ports[1].flags & RIP_PORT_FLAG_FULLSCREEN) ||
+        s.vp_x0 || s.vp_y0 || s.vp_x1 != W-1 || s.vp_y1 != H-1 || draw_get_fb() != fb) {
+        FAIL("failed replacement retained the old target or lost active index"); return;
+    }
+    feed_script(&s, &ctx, "2P2000004030001|2P3040000010003|"); /* wrapped width 65532 */
+    if (s.ports[2].pixels != storage+1 || s.ports[3].allocated || s.active_port != 1 ||
+        storage[0] != 0x35 || storage[13] != 0x35) {
+        FAIL("replacement leaked storage or wrapped extent escaped budget"); return;
+    }
+    PASS();
+}
+
+static void test_offscreen_storage_copy(void) {
+    rip_state_t s; comp_context_t ctx;
+    uint8_t storage[30];
+    TEST("nonactive |2C copies across surfaces and restores the selected target and clip");
+    init_fixture(&s, &ctx);
+    memset(storage, 0x73, sizeof(storage));
+    if (!rip_set_port_storage(&s, storage+1, 28)) { FAIL("attach refused"); return; }
+    feed_script(&s, &ctx, "!|2P1000004030001|2P2000004030001|2P3000002020003|");
+    if (s.ports[1].pixels != storage+1 || s.ports[2].pixels != storage+13 ||
+        s.ports[3].pixels != storage+25 || draw_get_fb() != storage+25) {
+        FAIL("copy fixture targets missing"); return;
+    }
+    for (int i = 0; i < 12; ++i) storage[1+i] = (uint8_t)(0x40+i);
+    feed_script(&s, &ctx, "2C" "100000000" "200000000" "000000|");
+    if (memcmp(storage+1, storage+13, 12) || fb[0] || storage[25] != s.palette[0]) {
+        FAIL("inactive copy used the smaller active port"); return;
+    }
+    feed_script(&s, &ctx, "2C" "200000000" "00A000E03" "000000|");
+    for (int y = 0; y < 3; ++y)
+        if (memcmp(fb + y*W + 10, storage+1+y*4, 4)) {
+            FAIL("offscreen-to-master copy used the wrong pitch or clip"); return;
+        }
+    memset(storage+1, 0, 12);
+    /* Copy back with NOTSRCCOPY to expose accidental reads from destination. */
+    feed_script(&s, &ctx, "2C" "00A000E03" "100000000" "400000|");
+    for (int i = 0; i < 12; ++i)
+        if (storage[1+i] != (uint8_t)~(0x40+i) || storage[13+i] != (uint8_t)(0x40+i)) {
+            FAIL("master-to-offscreen copy used the wrong ROP or surface"); return;
+        }
+    if (s.active_port != 3 || draw_get_fb() != storage+25 ||
+        draw_get_clip_x0() || draw_get_clip_y0() ||
+        draw_get_clip_x1() != 1 || draw_get_clip_y1() != 1) {
+        FAIL("copy leaked its temporary draw target"); return;
+    }
+    feed_script(&s, &ctx, "c07|X0101|");
+    if (storage[28] != s.palette[7] || storage[0] != 0x73 || storage[29] != 0x73) {
+        FAIL("restored target writes or storage guards"); return;
+    }
+    rip_session_reset(&s);
+    PASS();
 }
 
 static void test_l2_port_define_reads_full_flags(void) {
@@ -4128,11 +4390,10 @@ static void test_l2_port_define_ignores_unread_flag_bits(void) {
     feed_script(&s, &ctx, "!|2P1000A140U000C|");
     if (!s.ports[1].allocated) { FAIL("2P did not allocate the port"); return; }
     if (s.ports[1].flags != 0) { FAIL("2P set flags from unread bits"); return; }
-    /* First define put x1 at "14" = 40.  Redefine with x1 = "0A" = 10; a
-     * wrongly-protected port would refuse and leave it at 40. */
-    if (s.ports[1].vp_x1 != 40) { FAIL("setup: first define did not take"); return; }
+    /* Exclusive x1 changes from 40 to 10. A protected port would refuse. */
+    if (s.ports[1].vp_x1 != 39) { FAIL("setup: first define did not take"); return; }
     feed_script(&s, &ctx, "!|2P100050A0U0000|");
-    if (s.ports[1].vp_x1 == 10)
+    if (s.ports[1].vp_x1 == 9)
         PASS();
     else
         FAIL("2P refused to redefine -- bit 3 still protecting");
@@ -4482,6 +4743,50 @@ static void test_l2_alpha_preserves_write_mode(void) {
         PASS();
     else
         FAIL("29 alpha blend leaked COPY mode or temporary color");
+}
+
+static void test_offscreen_scene_dimensions(void) {
+    static uint8_t storage[1201824 + 2];
+    rip_state_t s; comp_context_t ctx;
+    TEST("FONTS and SPECLEFX sizes, high coordinates, large transfer and reset");
+    init_fixture(&s, &ctx);
+    storage[0] = storage[sizeof(storage)-1] = 0x75;
+    if (rip_set_port_storage(&s, fb, 1) || rip_set_port_storage(&s, NULL, 1) ||
+        rip_set_port_storage(&s, storage, 0) ||
+        !rip_set_port_storage(&s, storage + 1, sizeof(storage) - 2)) {
+        FAIL("buffer contract"); return;
+    }
+    feed_script(&s, &ctx, "!|2P10000ZK7200010000|2s100|c05|XZJ00|");
+    if (s.ports[1].pixel_width != 1280 || s.ports[1].pixel_height != 290 ||
+        storage[1280] != s.palette[5] || fb[0]) {
+        FAIL("FONTS far edge lost"); return;
+    }
+    feed_script(&s, &ctx, "2p1000|2P10000Q04K0001|2P20000Q0QO0001|");
+    if (s.ports[1].pixel_width != 936 || s.ports[1].pixel_height != 187 ||
+        s.ports[2].pixels != storage + 1 + 936*187 ||
+        s.ports[2].pixel_width != 936 || s.ports[2].pixel_height != 1097) {
+        FAIL("SPECLEFX surfaces did not fit the exact budget"); return;
+    }
+    /* All-zero source and destination scale 640x400 into 936x1097.
+     * This exceeds clipboard capacity. Distinct surfaces need only one row. */
+    memset(fb, 0x43, sizeof(fb));
+    feed_script(&s, &ctx, "2C" "000000000" "200000000" "000000|");
+    for (size_t i = 1 + 936*187; i < sizeof(storage)-1; ++i)
+        if (storage[i] != 0x43) { FAIL("large scaled transfer incomplete"); return; }
+    feed_script(&s, &ctx, "2C" "200000000" "200000000" "400000|");
+    if (storage[sizeof(storage)-2] != 0xBC) { FAIL("large same-port ROP"); return; }
+    feed_script(&s, &ctx, "2C" "200000000" "200000000" "400000|");
+    feed_script(&s, &ctx, "2s200|*|");
+    if (s.active_port || draw_get_fb() != fb || storage[0] != 0x75 ||
+        storage[sizeof(storage)-1] != 0x75 || storage[sizeof(storage)-2] != 0x43) {
+        FAIL("window reset used the wrong device"); return;
+    }
+    feed_script(&s, &ctx, "2s100|");
+    rip_init_first(&s);
+    if (draw_get_fb() != fb || s.port_storage || s.ports[1].pixels) {
+        FAIL("reinitialization left the old target bound"); return;
+    }
+    PASS();
 }
 
 static void test_l2_port_copy_scales_destination_rect(void) {
@@ -6685,18 +6990,48 @@ static void test_ext_one_drawing_palette_d_rejects_bad_bits(void) {
  * D-1.  This test previously asserted the pre-correction behaviour. */
 static void test_ext_font_attrib_q(void) {
     rip_state_t s; comp_context_t ctx;
-    TEST("|q sets font attribute flags");
+    TEST("|q accumulates all mask combinations on a non-system font");
     init_fixture(&s, &ctx);
-    feed_script(&s, &ctx, "!|q03|");        /* attrib=03 (bold+italic) */
-    if (s.font_attrib == 3) PASS();
-    else FAIL("|q did not set font_attrib");
+    feed_script(&s, &ctx, "!|Y01000100|\r\n");
+    for (unsigned prior = 0; prior < 16; ++prior) {
+        for (unsigned mask = 0; mask < 16; ++mask) {
+            char wire[] = "!|q00|\r\n";
+            wire[4] = "0123456789ABCDEF"[mask];
+            s.font_attrib = (uint8_t)prior;
+            feed_script(&s, &ctx, wire);
+            if (s.font_attrib != (prior | mask)) {
+                FAIL("|q lost existing bits or ignored an input bit"); return;
+            }
+        }
+    }
+    PASS();
+}
+
+static void test_font_attrib_scope(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|q respects the selected font, style protection and reset");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|q03|");
+    if (s.font_attrib) { FAIL("system font accepted attributes"); return; }
+    feed_script(&s, &ctx, "2Y100|Y01000100|q04|q08|q00|");
+    if (s.font_attrib != 12) { FAIL("zero mask cleared the accumulated style"); return; }
+    feed_script(&s, &ctx, "2Y101|q01|2Y000|");
+    if (s.font_attrib) { FAIL("attribute leaked to style zero"); return; }
+    feed_script(&s, &ctx, "2Y100|");
+    if (s.font_attrib != 12) { FAIL("protected style changed"); return; }
+    feed_script(&s, &ctx, "2Y102|Y00000100|q02|");
+    if (s.font_id || s.font_attrib != 12) { FAIL("system font changed the saved mask"); return; }
+    feed_script(&s, &ctx, "*|");
+    if (!s.font_attrib) PASS();
+    else FAIL("window reset retained the active mask");
 }
 
 static void test_ext_font_attrib_q_range(void) {
     rip_state_t s; comp_context_t ctx;
     TEST("|q ignores out-of-range attribute (driver rejects > 0x0F)");
     init_fixture(&s, &ctx);
-    feed_script(&s, &ctx, "!|q05|\r\n");
+    feed_script(&s, &ctx, "!|Y01000100|q05|\r\n");
+    feed_script(&s, &ctx, "!|q0G|q76|\r\n"); /* 16 or 258 must not truncate to 0 or 2 */
     feed_script(&s, &ctx, "!|q0Z|\r\n");    /* 35 > 15 -> invalid, ignored */
     if (s.font_attrib == 5) PASS();
     else FAIL("|q accepted an out-of-range attribute");
@@ -6796,7 +7131,7 @@ static void test_world_frame_f_not_font_attrib(void) {
     rip_state_t s; comp_context_t ctx;
     TEST("|f no longer corrupts font_attrib (regression: D-1)");
     init_fixture(&s, &ctx);
-    feed_script(&s, &ctx, "!|q0A|\r\n");    /* set a known attribute */
+    feed_script(&s, &ctx, "!|Y01000100|q0A|\r\n"); /* set a known attribute */
     feed_script(&s, &ctx, "!|fZKQO|\r\n");  /* a real corpus prologue */
     if (s.font_attrib == 0x0A) PASS();
     else FAIL("|f overwrote font_attrib");
@@ -8002,7 +8337,7 @@ static void test_session_radix_and_fixed_exceptions(void) {
         FAIL("radix leaked between sessions or fixed-base decoding changed"); return;
     }
     feed_script(&a,&ctx,"!|2P10a000b0A00000000|");
-    if(!a.ports[1].allocated || a.ports[1].vp_x0!=36 || a.ports[1].vp_x1!=37) {
+    if(!a.ports[1].allocated || a.ports[1].vp_x0!=36 || a.ports[1].vp_x1!=36) {
         FAIL("Level 2 ignored base 64"); return;
     }
     feed_script(&a,&ctx,"!|J10|f0a0A|");
@@ -8809,6 +9144,14 @@ int main(void) {
     test_l1_generic_query_round_trip();
     test_l1_file_query_missing_returns_zero();
     test_l2_port_define();
+    test_shared_port_definitions();
+    test_shared_port_copy_edges();
+    test_offscreen_session_binding();
+    test_scroll_copy_viewport();
+    test_offscreen_storage_bounds();
+    test_offscreen_storage_reuse();
+    test_offscreen_storage_replacement();
+    test_offscreen_storage_copy();
     test_l2_port_define_reads_full_flags();
     test_l2_port_define_ignores_unread_flag_bits();
     test_l2_port_zero_protected();
@@ -8827,6 +9170,7 @@ int main(void) {
     test_l2_special_draws_preserve_color();
     test_l2_clipboard_capture_paste();
     test_l2_alpha_preserves_write_mode();
+    test_offscreen_scene_dimensions();
     test_l2_port_copy_scales_destination_rect();
     test_l2_query_palette_replies();
     test_l2_chord_scales_radius_like_level0_arcs();
@@ -9061,6 +9405,7 @@ int main(void) {
     test_ext_one_drawing_palette_d();
     test_ext_one_drawing_palette_d_rejects_bad_bits();
     test_ext_font_attrib_q();
+    test_font_attrib_scope();
     test_ext_font_attrib_q_range();
     test_world_frame_f();
     test_vertical_direction_advance_signs();

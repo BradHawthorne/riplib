@@ -15,7 +15,8 @@ separate drawing areas (e.g., a menu bar, content area, and status
 bar), switch between them, and copy pixels between port viewports.
 
 The DLL supports shared-screen and independent offscreen ports. RIPlib
-currently shares one framebuffer, with per-port cursor and clip management.
+uses a shared framebuffer by default. Supplying a port buffer enables
+independent bitmaps for streams that request them.
 
 
 ---------------------------------------------------------------------
@@ -40,7 +41,10 @@ legacy diagnostic snapshots; they are never restored by port switching
      allocated      bool     false      Port slot in use
      flags          uint8    0x00       Protection + fullscreen
      vp_x0,y0      int16    0,0        Viewport top-left (card px)
-     vp_x1,y1      int16    639,399    Viewport bottom-right
+     vp_x1,y1      int32    639,399    Inclusive bottom-right
+     pixels         pointer  NULL       Private bitmap if allocated
+     pixel_width    uint16   0          Bitmap width and row stride
+     pixel_height   uint16   0          Bitmap height
      origin_x,y    int16    0,0        Coordinate origin offset
      draw_x,y      int16    0,0        Drawing cursor position
      draw_color     uint8    15         Current draw color (white)
@@ -66,13 +70,9 @@ Port flags:
      0     0x01    PORT_PROTECTED      Cannot be redefined/deleted
      1     0x02    PORT_FULLSCREEN     Viewport = full screen
 
-Special port index values:
-
-     Value    Name             Meaning
-     ------   ---------------  ---------------------------
-     0xFF     PORT_IDX_CURRENT Use the current active port
-     0xFE     PORT_IDX_ALL     All ports (bulk operation)
-     0xFD     PORT_IDX_FIRST   First available unprotected
+Wire selectors are one MegaNum digit. RIPlib checks for indices 0–35.
+The zero selector has command-specific meaning, including delete-all
+in |2p. Higher base-64 digits cannot address extra ports.
 
 
 ---------------------------------------------------------------------
@@ -92,11 +92,11 @@ be redefined. Protected ports reject redefinition.
      ---------   -----   -------   -----------
      port        1       1-35      Port slot number
      x0,y0       XY,XY   coords    Viewport top-left (EGA)
-     x1,y1       XY,XY   coords    Viewport bottom-right (EGA)
+     x1,y1       XY,XY   coords    Exclusive shared-port endpoint (EGA)
      flags       4       0-15      Optional creation flags
 
      Note: the flags field is a full mega4 read at offset 9, not a
-     mega2 - dispatch slot 111 records mega1, XY, XY, XY, XY, mega4,
+     mega2 - dispatch slot 115 records mega1, XY, XY, XY, XY, mega4,
      mega4.  RIPlib reads the first of those two mega4s and ignores
      the second, so it consumes 13 of the record's 17 characters.
      Only bits 0 and 1 are used. Bits 2 and 3 of an earlier RIPlib
@@ -106,18 +106,44 @@ Creation flags:
 
      Bit   Value   Effect
      ---   -----   ------
-     0     0x01    Request independent offscreen storage (DLL only)
+     0     0x01    Request independent offscreen storage
      1     0x02    Make active immediately after creation
 
-Viewport coordinates are Y-scaled (EGA 350→card 400):
-     vp_y0 = scale_y(y0)       (floor)
-     vp_y1 = scale_y1(y1)      (ceiling)
+For a shared port the driver floor-scales both Y coordinates before
+forming unsigned 16-bit differences. The far edges are exclusive.
+An equal pair produces an empty dimension. Reversed endpoints wrap
+the difference without exchanging the corners. See §12 D-43.
+
+     left = x0                       top = floor(y0 × 8 / 7)
+     width = (x1 - left) mod 65536   height = (floor(y1 × 8 / 7) - top) mod 65536
+     vp_x1 = left + width - 1        vp_y1 = top + height - 1
+
+For example, (110,20) to (10,90) gives device bounds [110,65546)
+by [22,102). RIPlib stores inclusive ends 65545 and 101. Only the
+on-screen intersection becomes the active clip. An empty intersection
+cannot paint. This change widens two members of rip_port_t, so rebuild
+embedders against the matching header.
 
 New ports start at drawing position (0,0). Successful redefinition of the
 active port resets that position and immediately applies the new stored
 viewport, even without flag 2. Port creation, selection and deletion do
-not change the graphics style. D-44 and D-45 verify these distinctions;
-independent offscreen storage and exact 2P geometry remain open.
+not change the graphics style. D-44 and D-45 verify these distinctions.
+
+For flag 1, call rip_set_port_storage after rip_init_first to make a
+caller-owned byte buffer available. Keep it separate from the session
+and display memory. Each bitmap starts at (0,0), with width x1-x0 and
+height floor(y1×8/7)-floor(y0×8/7), and uses one byte per pixel. RIPlib
+clears the new bitmap to palette entry 0 and chooses the first contiguous
+space that fits. Deletion releases the span. Empty, reversed or oversized
+requests fail. A failed replacement has already dropped the old bitmap.
+The previously active slot stays selected. If that slot was replaced,
+it becomes a default shared port (§12 D-43).
+
+With no buffer, flag 1 retains the earlier clamped shared display behavior.
+Changing or detaching the buffer with live bitmaps fails. Delete them before
+detaching with (NULL, 0). A disconnect reset or reinitialization releases
+all slots and detaches the buffer. A window reset from a private port
+selects the master and leaves the allocated bitmaps available.
 
 
 ---------------------------------------------------------------------
@@ -255,14 +281,23 @@ Copies a rectangular region from one port's viewport to another.
      the nineteenth as the write mode when present, and ignores the
      reserved tail.
 
-Special cases:
-     - All-zero source rect: use entire source viewport
-     - All-zero dest rect: use upper-left of dest viewport
+Explicit rectangles use port-relative coordinates, floor-scaled Y and
+exclusive ends. An all-zero rectangle selects the entire corresponding
+viewport, so an all-zero destination can scale the image. A destination
+with only its first point set retains source size. Empty or reversed
+explicit rectangles do nothing. See §12 D-42 for paired trimming.
 
-Source and destination may be the same port (intra-port copy).
-Y coordinates are scaled. On embedded, uses draw_copy_rect
-since all ports share one framebuffer. On DLL, used BitBlt
-between independent GDI DCs.
+After logical trimming, RIPlib clips writes to the destination device.
+The active clip applies when drawing on the current device. A copy to
+another device uses its destination port bounds. Sampling retains the
+original phase. Missing physical source pixels leave destinations alone.
+
+Native COPY handles overlap by row order. Distinct or nonoverlapping
+bitmaps and identical rectangles need one row of temporary samples.
+Other overlapping scaled or logical operations need a snapshot of the
+visible output. RIPlib skips the operation if this exceeds RIP_CLIPBOARD_MAX
+or scratch allocation fails. These are portable rendering choices. The
+DLL fixtures establish rectangle arguments before rasterization.
 
 
 ---------------------------------------------------------------------

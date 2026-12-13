@@ -995,6 +995,8 @@ void rip_init_first(rip_state_t *s) {
      * the previously allocated PSRAM block.  On the first call, the
      * caller-zeroed struct has saved_arena.base == NULL which is the
      * "no arena yet" signal that drives psram_arena_init() below. */
+    /* Initializing another session also ends the previous binding. */
+    rip_select_surface(NULL, 0, 0);
     saved_arena = s->psram_arena;
     memset(s, 0, sizeof(*s));
     s->psram_arena = saved_arena;
@@ -1311,6 +1313,8 @@ void rip_session_reset(rip_state_t *s) {
     s->cursor_repositioned = false;
     s->refresh_suppress = false;
 
+    s->port_storage = NULL;
+    s->port_storage_size = 0;
     /* Reset Drawing Port table — deallocate all ports except port 0.
      * Port 0 gets its state refreshed to defaults; other slots are cleared. */
     memset(&s->ports[0], 0, sizeof(rip_port_t));
@@ -2488,7 +2492,10 @@ static void rip_render_text_box(rip_state_t *s,
         s->draw_y = y0;
 
     draw_set_clip(cx0, cy0, cx1, cy1);
+    uint8_t *target = draw_get_fb();
     rip_render_text(s, raw, raw_len);
+    /* $RESET$ may have returned to the master during expansion. */
+    if (draw_get_fb() != target) return;
     draw_restore_clip(&saved_clip);
 
     s->font_hjust = old_hjust;
@@ -2498,7 +2505,7 @@ static void rip_render_text_box(rip_state_t *s,
 static void apply_session_draw_state(rip_state_t *s) {
     int8_t card_pat = bgi_fill_to_card(s->fill_pattern);
 
-    draw_set_clip(s->vp_x0, s->vp_y0, s->vp_x1, s->vp_y1);
+    rip_apply_viewport(s);
     draw_set_pos(s->draw_x, s->draw_y);
     draw_set_user_fill_pattern(s->user_fill_pattern);
     bgi_font_set_char_spacing(s->char_spacing ? s->char_spacing : 100);
@@ -2519,6 +2526,20 @@ static bool rip_begin_filled_border(rip_state_t *s, uint8_t *saved_mode) {
     draw_set_write_mode(DRAW_MODE_COPY);
     draw_set_color(s->palette[s->draw_color & 0x0F]);
     return true;
+}
+
+/* The drawing primitive clips to physical storage. |1g and |1G also
+ * need the graphics viewport, including a completely empty port. */
+static void rip_copy_visible(int sx, int sy, int dx, int dy, int w, int h) {
+    int left = dx > draw_get_clip_x0() ? dx : draw_get_clip_x0();
+    int top = dy > draw_get_clip_y0() ? dy : draw_get_clip_y0();
+    int right = dx + w, bottom = dy + h;
+    if (right > draw_get_clip_x1() + 1) right = draw_get_clip_x1() + 1;
+    if (bottom > draw_get_clip_y1() + 1) bottom = draw_get_clip_y1() + 1;
+    if (left >= right || top >= bottom) return;
+    draw_copy_rect((int16_t)(sx + left - dx), (int16_t)(sy + top - dy),
+                   (int16_t)left, (int16_t)top,
+                   (int16_t)(right - left), (int16_t)(bottom - top));
 }
 
 /* Copy/Scroll modes are source-vacating brushes, never destination ROPs.
@@ -2578,6 +2599,12 @@ void rip_reset_windows_state(rip_state_t *s, comp_context_t *c) {
     if (!s)
         return;
 
+    /* Never apply master dimensions or its clear to a private bitmap.
+     * Keep the secondary slots available for a later switch. */
+    if (s->ports[s->active_port].pixels) {
+        s->active_port = 0;
+        rip_select_surface(NULL, 0, 0);
+    }
     rip_style_reset_windows(s);
 
     /* Windows + viewport -> full defaults */
@@ -4025,7 +4052,7 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                     uint8_t sample=draw_get_pixel(dest_y < ry0 ? rx0+rw-2 : rx0+1,
                                                   dest_y < ry0 ? ry0+rh-2 : ry0+1);
                     draw_set_write_mode(DRAW_MODE_COPY);
-                    draw_copy_rect(rx0, ry0, rx0, dest_y, rw, rh);
+                    rip_copy_visible(rx0, ry0, rx0, dest_y, rw, rh);
                     draw_set_write_mode(s->write_mode);
                     rip_fill_exposed(s,rx0,ry0,rw,rh,rx0,dest_y,smode,sample);
                 }
@@ -4049,7 +4076,7 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                 /* Dispatch slot 97 records FF FF 01 01 01 01 01 -- after the
                  * two coordinates come FIVE single-digit fields, not a 2-digit
                  * mode.  RIPlib read mega2(p+4), which spans the driver's
-                 * args[2] and args[3] and agrees only while args[3] is 0.
+                 * args[2] and args[3] and agrees only while args[2] is 0.
                  * The filename offset (9) was already correct. */
                 /* CD5A selects the ROP from args[3], loaded into ESI at CB55. */
                 uint8_t mode = (uint8_t)mega_digit(p[5]);
@@ -4119,8 +4146,7 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                 if (sy1 < sy0) { int16_t t = sy0; sy0 = sy1; sy1 = t; }
                 if (bmode <= 5) {
                     draw_set_write_mode(DRAW_MODE_COPY);
-                    draw_copy_rect(sx0, sy0, dx, dy,
-                                   (int16_t)(sx1-sx0+1),(int16_t)(sy1-sy0+1));
+                    rip_copy_visible(sx0, sy0, dx, dy, sx1-sx0+1, sy1-sy0+1);
                     draw_set_write_mode(s->write_mode);
                     rip_fill_exposed(s,sx0,sy0,sx1-sx0+1,sy1-sy0+1,dx,dy,bmode,0);
                 }
@@ -6253,20 +6279,14 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
 
     case 'q': /* RIP_FONT_ATTRIB — attrib:2
                *
-               * bit0=bold, bit1=italic, bit2=underline, bit3=shadow.
-               * Stored in s->font_attrib and applied by the BGI stroke
-               * renderer.  Moved here from 'f' on 2026-08-12.
-               *
-               * The driver's handler (RVA 0x01C799) range-checks the value
-               * with `cmp ebx,0xF / jbe`, i.e. a 4-bit field, and sends
-               * anything larger down the invalid-argument path rather than
-               * masking it.  Match that: ignore out-of-range values instead
-               * of silently truncating them. */
-        if (RIP_STYLE_PROTECTED(s)) break;   /* protected slot: driver refuses */
+               * RIPtel 0x1C799 rejects a protected style, system font
+               * or value above 15. It ORs into the style, so zero is
+               * a no-op. The BGI rendering choices are local (§8.9). */
+        if (RIP_STYLE_PROTECTED(s) || s->font_id == 0) break;
         if (len >= 2) {
             uint16_t attrib = mega2(p);
             if (attrib <= 0x0F)
-                s->font_attrib = (uint8_t)attrib;
+                s->font_attrib |= (uint8_t)attrib;
         }
         break;
 

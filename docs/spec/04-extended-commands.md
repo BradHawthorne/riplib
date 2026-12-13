@@ -450,7 +450,7 @@ in base 64 -- a percentage -- and a meaningless 46,46 in base 36.
      Command:      |q
      Arguments:    attrib:2
      Format:       !|q<attrib>|
-     Example:      !|q01|          bold only
+     Example:      !|q01|          Add mask 1 on an active stroke font
 
      LETTER CORRECTED 2026-08-12.  This command was documented on
      '|f' with a reserved second field.  '|f' is RIP_SetWorldFrame
@@ -458,7 +458,14 @@ in base 64 -- a percentage -- and a meaningless 46,46 in base 36.
      taking a single argument which the driver range-checks <= 0x0F.
      See docs/spec/12-dll-provenance.md D-1.
 
-Sets font rendering attributes for subsequent text commands.
+Adds attributes to the current graphics style by bitwise OR.
+RIPlib and RIPtel ignore this command on a protected style or
+system font 0. Values above 15 leave the old mask unchanged.
+
+     !|Y01000100|q04|q08|q00|
+
+This selects font 1 and combines masks 4 and 8. A fresh style ends
+with mask 12. The final zero leaves the earlier bits set.
 
      Parameter   Width   Range     Description
      ---------   -----   -------   -----------
@@ -466,17 +473,21 @@ Sets font rendering attributes for subsequent text commands.
 
 Attribute bits:
 
+     The names and the rendering column are RIPlib's stroke renderer.
+     D-46: the driver stores these four masks at style byte +0x53 and
+     the readers found so far test only 0x04 and 0x08. Masks 0x01 and
+     0x02 have no reader at those sites, and no instruction names a bit.
+
      Bit   Value   Name        Rendering Effect
      ---   -----   --------    --------------------------------
      0     0x01    BOLD        Draw strokes twice, +1px offset
-     1     0x02    ITALIC      Shear X by top*scale/5 (FPU)
-     2     0x04    UNDERLINE   Baseline line after string
-     3     0x08    SHADOW      Dark offset copy behind string
+     1     0x02    ITALIC      Add scaled Y / 4 to each stroke X
+     2     0x04    UNDERLINE   Offset line along the string
+     3     0x08    SHADOW      Offset copy behind the string
 
      These are RIPlib v3.1 effects. RIPtel draws line decorations
-     for masks 4 and 8. See §11.5 and §12 D-49 for the distinction.
-     Bold uses double-stroke, italic uses FPU shear, underline
-     draws at baseline+2, shadow uses dimmed RGB332 color.
+     for masks 4 and 8. See §8.9 for the RIPlib implementation
+     and §11.5 and §12 D-49 for the measured driver behavior.
 
 
 ---------------------------------------------------------------------

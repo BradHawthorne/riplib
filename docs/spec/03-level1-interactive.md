@@ -459,6 +459,10 @@ The copy order flips on dest_y >= y0 so overlapping moves do not
 smear.  A dest_y equal to y0 is a no-op ("Nothing to do"), and a
 mode above 6 is rejected ("Invalid mode parameter").
 
+RIPlib clips the |1G and |1g destinations to the active graphics
+viewport, advancing the source by the same amount. An empty port
+cannot paint through either command.
+
 D-33 implements the exposed-source fills. The move always uses COPY,
 independently of the current drawing write mode. Mode 0 leaves the source;
 1 fills the exposed area with foreground, 2 background, 3 fill color,
@@ -473,34 +477,31 @@ the same rules for modes 0..5; its mode digit is not a raster operation.
 
      Function:     Load Icon from Cache/Flash
      Command:      |1I
-     Arguments:    x:XY y:XY mode:1 res:1 clipboard:1 stretch:1 res:1 filename
-     Format:       !|1I<x><y><mode><res><clip><stretch><res><filename>|
-     Example:      !|1I0A0F000000MYICON|
+     Arguments:    x:XY y:XY res:1 mode:1 clipboard:1 stretch:1 res:1 filename
+     Format:       !|1I<x><y><res><mode><clip><stretch><res><filename>|
+     Example:      !|1I0A0F01000MYICON|
 
 Looks up an icon by filename and displays it at (x,y).
 
      Parameter   Width   Range     Description
      ---------   -----   -------   -----------
      x,y         XY,XY   coords    Display position
-     mode        1       0-4       Write mode for blit
-     res         1       0         Reserved (record field 4)
-     clipboard   1       0-1       Copy to clipboard first
-     res         1       0         Reserved (record field 6)
-     res         1       0         Reserved (record field 7)
-     filename    var     ASCII     Icon name (no extension)
+     res         1       0         Set to zero for direct lookup
+     mode        1       0-4       Image write mode (1 = XOR above)
+     clipboard   1       0-1       Capture after drawing
+     stretch     1       0-1       Scale to device resolution
+     res         1       0         Unused by this handler
+     filename    var     ASCII     Icon name, optionally with extension
 
-     Note: dispatch slot 97 records FF FF 01 01 01 01 01 - after the
-     two coordinates come FIVE single digits, not a 2-digit mode
-     followed by a 1 and a 2.  The mode is one digit; reading it as
-     mega2 spans the record's fields 3 and 4 and agrees only while
-     field 4 is zero.  The filename offset is nine either way, which
-     is why no shipped scene exposed the difference.
+Dispatch slot 97 uses two coordinates followed by five single digits.
+At the default coordinate width the filename begins at offset 9.
+The driver uses args[2] on a macro-return path. RIPlib looks up the
+asset directly. The mode is args[3] at offset 5. The former two-digit
+interpretation matched only when the preceding digit was zero.
+Stretch above 1 cancels the operation. See §12 D-35 and D-40.
 
-Lookup order:
-     1. Flash-embedded BMP table (95 icons)
-     2. Flash-embedded ICN table (3 icons)
-     3. PSRAM runtime cache (64 entries)
-     4. Not found → queue file request for BBS transfer
+Lookup checks the runtime cache before the embedded BMP and ICN tables.
+A miss requests the asset and draws a placeholder. See §9.2 and §9.9.
 
 
 ---------------------------------------------------------------------

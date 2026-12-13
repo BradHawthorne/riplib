@@ -8,6 +8,7 @@ fixture. Record GDI arguments, never load the DLL into the host process.
 import argparse
 import hashlib
 from pathlib import Path
+import runpy
 import struct
 
 import pefile
@@ -150,8 +151,40 @@ def expected(mask, direction, width, height, offset, thickness):
     return events
 
 
+def check_attribute_updates(path):
+    # The line renderer fixture stubs style protection. Use the text window
+    # fixture here to execute the protection check and skip UI diagnostics.
+    text = runpy.run_path(str(Path(__file__).with_name("dll-text-window-fixtures.py")))
+    oracle = text["TextFixture"](path)
+    session, style, args = (text[k] for k in ("SESSION", "STYLE", "ARGS"))
+    count = 0
+    for font in (0, 1, 10):
+        oracle.cpu.mem_write(style + 0x24, bytes([font]))
+        for protected in (0, 1):
+            oracle.cpu.mem_write(style + 0x21, bytes([protected]))
+            for prior in range(16):
+                for mask in (*range(16), 16, 257, 1295, 4095):
+                    oracle.cpu.mem_write(style + 0x53, bytes([prior]))
+                    oracle.write(args, mask)
+                    oracle.run(0x1C799, session, 0, args)
+                    expect = prior if protected or not font or mask > 15 else prior | mask
+                    check(oracle.read(style + 0x53, 1), expect,
+                          f"font {font}, protected {protected}, prior {prior}, mask {mask}")
+                    count += 1
+    # Selecting the system font leaves the earlier bits intact. No external
+    # font is loaded in this fixture, so only this switch is tested.
+    oracle.cpu.mem_write(style + 0x21, b"\0")
+    oracle.cpu.mem_write(style + 0x53, b"\x0c")
+    oracle.write(args, 0, 0, 1, 0)
+    oracle.run(0x1C87E, session, 0, args)
+    check(oracle.read(style + 0x24, 1), 0, "selected system font")
+    check(oracle.read(style + 0x53, 1), 12, "saved mask after |Y")
+    print(f"PASS {count} |q style updates and one switch to the system font")
+
+
 def main(path):
     oracle = Effects(path)
+    check_attribute_updates(path)
     # The command sets bits on the previous style. A zero mask does not clear it.
     oracle.select(8, prior=4)
     oracle.select(0, prior=12)
