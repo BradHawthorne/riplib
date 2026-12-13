@@ -169,6 +169,11 @@ typedef void (*rip_url_handler_t)(const char *url, int len);
 typedef void (*rip_host_command_handler_t)(void *user, const char *text, int len);
 void rip_set_host_command_handler(rip_state_t *s, rip_host_command_handler_t handler, void *user);
 
+/* Register a terminal byte sink after rip_init_first(). NULL restores
+ * comp_passthrough_vt100 (a no-op in the standalone build). */
+typedef void (*rip_ansi_handler_t)(void *user, uint8_t byte);
+void rip_set_ansi_handler(rip_state_t *s, rip_ansi_handler_t handler, void *user);
+
 /* |9ESC requests a host-owned file transfer. No transfer, file access or
  * protocol bytes are initiated by RIPlib. The callback receives untrusted
  * data valid only for the duration of the call. Also available for polling
@@ -209,6 +214,7 @@ typedef struct {
     int16_t  x0, y0, x1, y1;   /* Text region bounds */
     int16_t  cur_y;             /* Current Y position in block */
     bool     active;            /* Currently inside a text block */
+    uint8_t  column, article;   /* Column and article selectors (1T/1e) */
 } rip_text_block_t;
 
 typedef struct {
@@ -480,6 +486,8 @@ struct rip_state_s {
     char host_command[256];
     rip_host_command_handler_t host_command_handler;
     void *host_command_user;
+    rip_ansi_handler_t ansi_handler;
+    void *ansi_user;
     /* |9U announcement metadata; the inspected driver validates type but
      * performs no payload decoding. The legacy |3U alias remains accepted. */
     uint16_t encoded_stream_type;
@@ -541,6 +549,7 @@ struct rip_state_s {
     int16_t  tw_cur_x, tw_cur_y;   /* Pixel cursor within text window */
     bool     tw_active;             /* true when non-default text window set */
     bool     tw_hidden;             /* |w zero rectangle: suppress text, including VT100 */
+    bool     tw_cursor_off;         /* $COFF$ / $CON$ independent of window visibility */
     /* After rip_init_first, set tw_use_cells to interpret standard |w
      * in RIPtel text cells. It survives |* and rip_session_reset. By
      * default |w retains the legacy RIPlib pixel convention. */
@@ -577,8 +586,11 @@ struct rip_state_s {
      * '!' line-boundary check (see §1.8). */
     uint8_t  last_char;
 
-    /* ESC[! auto-detect tracking (Synchronet sends this to probe for RIP) */
-    uint8_t  esc_detect;               /* 0=idle, 1=got ESC, 2=got ESC[ */
+    /* RIPscrip 1.54 detection and terminal mode controls. */
+    uint8_t  esc_detect;           /* Pending ESC/CSI prefix, per session */
+    bool     rip_disabled;         /* ESC[1! until ESC[2! or session reset */
+    uint8_t  tw_csi_state;         /* Standalone cell cursor CSI parameters */
+    uint16_t tw_csi_param[2];
     /* NOT IMPLEMENTED.  Intended to accept a UTF-8 transcoded introducer,
      * where '|' has become U+00A6 (0xC2 0xA6).  Nothing in the FSM ever
      * sets or reads this, so a stream using the broken bar is not

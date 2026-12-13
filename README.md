@@ -78,6 +78,12 @@ Host-mediated operations such as real filesystem transfer, Zmodem/RAF storage, O
 
 ### Aligned to the shipping driver (v2.0.0)
 
+## Protocol and historical documentation
+
+- [RIPscrip protocol specification](docs/spec/01-wire-format.md) covers wire syntax and implementation details.
+- [RIPtel 3.1 help archive](docs/riptel-help/README.md) includes a searchable offline reader, three UTF-8 transcripts and [separate errata](docs/riptel-help/ERRATA.md).
+- [RIPtel research notes](docs/riptel-help/RESEARCH.md) connect the help, executable, installed samples and resources to the [driver evidence](docs/spec/12-dll-provenance.md).
+
 The [three-way command crosswalk](docs/riptel-crosswalk.md) compares the
 current RIPlib handlers, RIPtel's shipping DLL, and a pinned bbs-land
 reference. The [audit fixes and evidence](docs/crosswalk-audit.md) cover
@@ -303,7 +309,13 @@ riplib/
 │   └── check-dll-table.py  Segment 13 vs the dispatch record
 ├── examples/         Demo programs
 └── docs/             Documentation
+    ├── spec/         RIPscrip protocol and driver evidence
+    ├── riptel-help/  RIPtel 3.1 offline library and software archaeology
+    └── historical/   Earlier protocol documents and research
 ```
+
+The public text block now exposes `column` and `article`. Rebuild
+consumers against the matching headers before linking this revision.
 
 ## Portability
 
@@ -345,7 +357,7 @@ ctest --test-dir build --output-on-failure
 
 The suite includes rendering, parser, compatibility, and audit checks:
 - `test_drawing` — 43 rendering primitives, fonts, and edge-case checks.
-- `test_ripscrip` — 373 checks covering FSM transitions, dispatched commands, mouse
+- `test_ripscrip` — 397 checks covering FSM transitions, dispatched commands, mouse
   hit-testing, variable expansion, host callbacks, port system.
 - `test_compat` — 6 fixture replays with FNV-1a frame-hash lockdown so
   pixel-level regressions show up immediately.
@@ -353,6 +365,8 @@ The suite includes rendering, parser, compatibility, and audit checks:
   asserting no crash, no wedged FSM and no drawing outside the framebuffer,
   and reporting painted pixels, distinct colours and pending asset requests.
   Reports SKIP unless `-DRIPLIB_CORPUS_DIR` points at an installation.
+  The default covers 35 scenes in the reference kit. Add
+  `-DRIPLIB_CORPUS_ALL_STREAMS=ON` to replay all 116 identified streams.
 - `test_dll_conformance` — 23 instrument regressions, including numeric
   opcodes, complete handlers, continuation rows, and negative reinjections.
 - `test_fuzz_seeded` — fixed-seed mutation fuzzer over the command layer,
@@ -378,6 +392,9 @@ With Python packages `pefile` and `unicorn`, a local copy of RIPtel 3.00.04's
 ```sh
 python scripts/dll-text-window-fixtures.py /path/to/RIPSCRIP.DLL --rip2ppm build/examples/rip2ppm
 python scripts/dll-mouse-field-fixtures.py /path/to/RIPSCRIP.DLL
+python scripts/dll-grid-fixtures.py /path/to/RIPSCRIP.DLL
+python scripts/dll-selector-fixtures.py /path/to/RIPSCRIP.DLL
+python scripts/dll-font-effects-fixtures.py /path/to/RIPSCRIP.DLL
 ```
 
 The fixtures check the driver hash and emulate selected routines in memory.

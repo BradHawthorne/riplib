@@ -292,16 +292,22 @@ Example (Triplex font, scale 2):
 8.9  FONT ATTRIBUTES (v3.1)
 ---------------------------------------------------------------------
 
-BGI stroke fonts support four rendering attributes set via the
-RIP_FONT_ATTRIB command (|q). See §A2G.3 for full details.
+RIPlib assigns four local rendering effects to RIP_FONT_ATTRIB (|q)
+for BGI stroke fonts. See §A2G.3 for implementation details.
 
      BOLD (0x01):      Double-stroke, +1px right offset
      ITALIC (0x02):    X shear by top×scale/5
      UNDERLINE (0x04): Baseline line after string
-     SHADOW (0x08):    Dimmed copy at (+1,+1) offset
+     SHADOW (0x08):    Dimmed copy at (+1,+1) offset in RIPlib
 
 Attributes are applied by bgi_font_draw_string_ex() and only
 affect stroke fonts (IDs 1-10). The bitmap font ignores attributes.
+
+RIPtel 3.00.04 uses masks 4 and 8 for separate line decorations.
+For horizontal text, mask 8 draws through the text, consistent with
+strikeout. Its tested path supplies no evidence for a shadow or for
+the effects of masks 1 and 2. See §12 D-49 for the limits of the
+geometry tests.
 
 
 ---------------------------------------------------------------------

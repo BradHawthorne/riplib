@@ -76,3 +76,4 @@ static inline bool rip_dirpath_is_safe(const char *path, int len) {
  * $RESET$ text variable.  Non-static so the variable module can reach
  * it without pulling the whole FSM along. */
 void rip_reset_windows_state(rip_state_t *s, comp_context_t *c);
+void rip_tw_erase_eol(rip_state_t *s);

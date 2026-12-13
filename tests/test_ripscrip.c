@@ -950,6 +950,82 @@ static void test_standard_text_cells(void) {
     else FAIL("session reset lost the option or retained a live definition");
 }
 
+static void test_standard_text_cursor(void) {
+    const int width[] = {8, 7, 8, 7, 16};
+    rip_state_t s; comp_context_t ctx;
+    TEST("|g and |H use zero-based, window-relative cells in all five fonts");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|");
+    for (int font = 0; font < 5; ++font) {
+        /* 10 columns by 4 rows, starting at column 3 and row 7. */
+        char scene[] = "w03070C0A10|g0201|";
+        int w = width[font], h = font < 2 ? 9 : 16, top = font < 2 ? 64 : 112;
+        scene[10] = (char)('0' + font);
+        feed_script(&s, &ctx, scene);
+        if (s.tw_cur_x != 5*w || s.tw_cur_y != top+h) {
+            FAIL("|g0201 missed the second row, third column"); return;
+        }
+        feed_script(&s, &ctx, "g0A04|");
+        if (s.tw_cur_x != 12*w || s.tw_cur_y != top+3*h) {
+            FAIL("one-past position escaped the window"); return;
+        }
+        feed_script(&s, &ctx, "H|gZZZZ|");
+        if (s.tw_cur_x != 12*w || s.tw_cur_y != top+3*h) {
+            FAIL("large coordinates did not clamp to the last cell"); return;
+        }
+        feed_script(&s, &ctx, "H|");
+        if (s.tw_cur_x != 3*w || s.tw_cur_y != top) {
+            FAIL("|H missed the origin"); return;
+        }
+    }
+    PASS();
+}
+
+static void test_standard_text_erase(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|> erases the inclusive row suffix, |e erases and homes the cell window");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    /* 10x4 short-font grid at (21,64), outside the graphics viewport.
+     * A patterned fill, XOR and a distinct background expose style leaks. */
+    feed_script(&s, &ctx, "!|w03070C0A11|k04|c0E|S0403|W01|v00000101|g0201|");
+    memset(fb, s.palette[7], sizeof(fb));
+    for (int whole = 0; whole <= 1; ++whole) {
+        feed_script(&s, &ctx, whole ? "e|" : ">|");
+        int left = whole ? 21 : 35, top = whole ? 64 : 73;
+        if (s.tw_cur_x != left || s.tw_cur_y != top ||
+            draw_get_clip_x1() != s.vp_x1 || draw_get_clip_y1() != s.vp_y1 ||
+            draw_get_color() != s.palette[14]) {
+            FAIL("erase changed the wrong cursor, pen or viewport"); return;
+        }
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                bool clear = x >= left && x < 91 && y >= top && y < (whole ? 100 : 82);
+                if (fb[y*W+x] != s.palette[clear ? 4 : 7]) {
+                    FAIL("wrong text erase color or bounds"); return;
+                }
+            }
+        }
+    }
+    PASS();
+}
+
+static void test_hidden_cell_commands(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("hidden |w ignores |g, |H, |e and |> without losing the saved cursor");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0000090312|g0201|w0000000000|");
+    memset(fb, s.palette[7], sizeof(fb));
+    feed_script(&s, &ctx, "g0402|H|e|>|w0000090312|");
+    if (s.tw_hidden || !s.tw_active || s.tw_cur_x != 16 || s.tw_cur_y != 16 ||
+        fb[0] != s.palette[7] || fb[16*W+16] != s.palette[7]) {
+        FAIL("hidden command changed the saved cursor or text pixels"); return;
+    }
+    PASS();
+}
+
 static void test_standard_text_flags(void) {
     rip_state_t s; comp_context_t ctx;
     TEST("standard |w distinguishes fresh and repeated flags and preserves the cursor");
@@ -1155,6 +1231,151 @@ static void test_partial_esc_does_not_respond(void) {
         PASS();
     else
         FAIL("partial ESC sequence triggered probe response");
+}
+
+typedef struct {
+    uint8_t bytes[128];
+    size_t len;
+} ansi_capture_t;
+
+static void capture_ansi(void *user, uint8_t byte) {
+    ansi_capture_t *a = user;
+    if (a->len < sizeof(a->bytes)) a->bytes[a->len] = byte;
+    ++a->len;
+}
+
+static void test_esc_zero_probe(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("ESC[0! identifies immediately, including across input boundaries");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "\x1b[0");
+    if (tx_len) { FAIL("premature response"); return; }
+    rip_process(&s, &ctx, '!');
+    if (tx_len == 15 && !memcmp(tx_capture, "RIPSCRIP032001\n", 15)) PASS();
+    else FAIL("missing identification on ESC[0!");
+}
+
+static void test_esc_rip_off_on(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    ansi_capture_t a = {0};
+    const char raw[] = "!|c02|\r\x01|c03|\r\x02|c04|\r<<IF 0>>text<<ENDIF>>\x7f\x1b[2J";
+    TEST("ESC[1! bypasses hidden window, directives and introducers until ESC[2!");
+    init_fixture(&s, &ctx);
+    rip_set_ansi_handler(&s, capture_ansi, &a);
+    feed_script(&s, &ctx, "!|w0000000000|\r\x1b[1");
+    if (!s.tw_hidden || s.rip_disabled) { FAIL("hidden window setup"); return; }
+    rip_process(&s, &ctx, '!');
+    feed_script(&s, &ctx, raw);
+    feed_script(&s, &ctx, "\x1b[!\x1b[0!\x1b[1!\x1b[2");
+    if (!s.rip_disabled || s.draw_color != 15 || tx_len ||
+        a.len != sizeof(raw)-1 || memcmp(a.bytes, raw, sizeof(raw)-1)) {
+        FAIL("disabled RIP interpreted raw input, sent a reply or dropped bytes"); return;
+    }
+    feed_script(&s, &ctx, "!!|c05|\r");
+    if (!s.rip_disabled && s.tw_hidden && s.draw_color == 5 && a.len == sizeof(raw)-1) PASS();
+    else FAIL("resuming RIP lost the first command or changed the text window");
+}
+
+static void test_esc_false_prefixes(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    ansi_capture_t a = {0};
+    const char text[] = "\x1b[0m\x1b[1;34mA\x1b[2J\x1b[12!\r\x1b[?25l\x1b\x1b[10;1HZ";
+    TEST("ordinary ANSI and false RIP control prefixes remain byte exact");
+    init_fixture(&s, &ctx);
+    rip_set_ansi_handler(&s, capture_ansi, &a);
+    feed_script(&s, &ctx, text);
+    if (!s.rip_disabled && !tx_len && a.len == sizeof(text)-1 &&
+        !memcmp(a.bytes, text, sizeof(text)-1)) PASS();
+    else FAIL("ANSI bytes changed or a false control was consumed");
+}
+
+static void test_esc_text_window(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    ansi_capture_t a = {0};
+    const char ansi[] = "\x1b[1;32m\x1b[0m";
+    TEST("active |w renders false bang and ordinary text, excluding CSI");
+    init_fixture(&s, &ctx);
+    rip_set_ansi_handler(&s, capture_ansi, &a);
+    feed_script(&s, &ctx, "!|w0000502810|\r!HELLO\x1b[1;32mA\x1b[0m");
+    if (s.tw_active && s.tw_cur_x == 7*8 && a.len == sizeof(ansi)-1 &&
+        !memcmp(a.bytes, ansi, sizeof(ansi)-1)) PASS();
+    else FAIL("false bang or ANSI routed to the wrong destination");
+}
+
+static void test_cell_csi_cursor(void) {
+    rip_state_t s; comp_context_t ctx;
+    const char expected[] = "\x1b[2;3R\x1b[4;10R\x1b[1;11R\x1b[2;2R";
+    TEST("standalone |w handles one-based CSI, clamping and delayed wrap");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w03070C0A11|\r\x1b[2;");
+    if (s.tw_cur_x != 21 || s.tw_cur_y != 64 || tx_len) {
+        FAIL("incomplete CSI moved cursor"); return;
+    }
+    feed_script(&s, &ctx, "3H\x1b[6n\x1b[999;999f\x1b[6n");
+    feed_script(&s, &ctx, "\x1b[H0123456789\x1b[6nA\x1b[6n");
+    if (s.tw_cur_x == 28 && s.tw_cur_y == 73 &&
+        tx_len == sizeof(expected)-1 && !memcmp(tx_capture, expected, tx_len)) PASS();
+    else FAIL("wrong relative position or report on 10x4 short-font grid");
+}
+
+static void test_cell_csi_erase_hidden(void) {
+    rip_state_t s; comp_context_t ctx;
+    const char reports[] = "\x1b[0;0R\x1b[1;1R";
+    TEST("CSI 2J homes and clears the cell grid, hidden 6n reports 0;0");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w03070C0A11|k04|g0201|w0000000000|\r");
+    memset(fb, s.palette[7], sizeof(fb));
+    feed_script(&s, &ctx, "\x1b[H\x1b[2J\x1b[6n");
+    if (s.tw_cur_x != 35 || s.tw_cur_y != 73 || fb[64*W+21] != s.palette[7]) {
+        FAIL("hidden CSI altered cursor or pixels"); return;
+    }
+    feed_script(&s, &ctx, "\r!|w03070C0A11|\r\x1b[2J\x1b[6n");
+    if (s.tw_cur_x == 21 && s.tw_cur_y == 64 && fb[64*W+21] == s.palette[4] &&
+        fb[99*W+90] == s.palette[4] && fb[100*W+90] == s.palette[7] &&
+        tx_len == sizeof(reports)-1 && !memcmp(tx_capture, reports, tx_len)) PASS();
+    else FAIL("CSI erase exceeded its window, used the wrong background or failed to home");
+}
+
+static void test_cell_csi_boundaries(void) {
+    rip_state_t s; comp_context_t ctx;
+    ansi_capture_t a = {0};
+    const char raw[] = "\x1b[H\x1b[3;4f\x1b[2J\x1b[6n";
+    TEST("CSI rejects malformed parameters and defers to the host ANSI handler");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|w01010C0A11|\r\x1b[6n");
+    if (tx_len) { FAIL("legacy window answered position query"); return; }
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "\r!|w0000090312|g0201|\r");
+    feed_script(&s, &ctx, "\x1b[?6n\x1b[?1;1H\x1b[1;2;3H\x1b[3;H\x1b[1;999999999999999f");
+    feed_script(&s, &ctx, "\x1b[65542n\x1b[1;\x1b[?6n");
+    if (s.tw_cur_x != 16 || s.tw_cur_y != 16 || tx_len) {
+        FAIL("private, truncated or overflowing CSI executed"); return;
+    }
+    rip_set_ansi_handler(&s, capture_ansi, &a);
+    feed_script(&s, &ctx, raw);
+    if (s.tw_cur_x == 16 && s.tw_cur_y == 16 && !tx_len &&
+        a.len == sizeof(raw)-1 && !memcmp(a.bytes, raw, a.len)) PASS();
+    else FAIL("standalone CSI interfered with the host handler");
+}
+
+static void test_esc_session_reset(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    ansi_capture_t a = {0};
+    TEST("session reset drops disabled mode and an incomplete prefix");
+    init_fixture(&s, &ctx);
+    rip_set_ansi_handler(&s, capture_ansi, &a);
+    feed_script(&s, &ctx, "\x1b[1!\x1b[2");
+    rip_session_reset(&s);
+    feed_script(&s, &ctx, "!|c06|\rZ");
+    if (!s.rip_disabled && s.draw_color == 6 && a.len == 1 && a.bytes[0] == 'Z') PASS();
+    else FAIL("mode, pending escape or ANSI handler wrong after reset");
 }
 
 static void test_comment_skipped(void) {
@@ -1712,13 +1933,57 @@ static void test_l1_clipboard_get_put_roundtrip(void) {
         FAIL("1P did not paste clipboard pixels");
 }
 
+static void test_l1_cursor_selector(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1c accepts 9 and rejects 10 and 257 before byte narrowing");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1c090000|");
+    if (s.mouse_cursor_id != 9) { FAIL("1c rejected cursor 9"); return; }
+    feed_script(&s, &ctx, "1c0A0000|");
+    if (s.mouse_cursor_id != 9) { FAIL("1c accepted cursor 10"); return; }
+    feed_script(&s, &ctx, "1c750000|");
+    if (s.mouse_cursor_id != 9) { FAIL("1c aliased 257 to 1"); return; }
+    PASS();
+}
+
+static void test_l1_text_block_selectors(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    rip_text_block_t before;
+    TEST("1T records column and article, rejecting either selector >= 36");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1T285CHC7031|");
+    if (!s.text_block.active || s.text_block.column != 3 || s.text_block.article != 1 ||
+        s.text_block.x0 != 80 || s.text_block.y0 != 219 ||
+        s.text_block.x1 != 624 || s.text_block.y1 != 288) {
+        FAIL("1T did not record the requested block"); return;
+    }
+    memcpy(&before, &s.text_block, sizeof(before));
+    /* In base 64 the digit 'a' is 36. Each invalid selector must leave
+     * the previous block intact, including its bounds and current line. */
+    feed_script(&s, &ctx, "J1S|1T00001414a1|");
+    if (memcmp(&before, &s.text_block, sizeof(before))) {
+        FAIL("1T changed the block for column 36"); return;
+    }
+    feed_script(&s, &ctx, "1T000014141a|");
+    if (memcmp(&before, &s.text_block, sizeof(before))) {
+        FAIL("1T changed the block for article 36"); return;
+    }
+    feed_script(&s, &ctx, "1e000014142300000000000000|");
+    if (s.text_block.column != 2 || s.text_block.article != 3) {
+        FAIL("1e inherited stale selectors from 1T"); return;
+    }
+    PASS();
+}
+
 static void test_l1_text_block_lifecycle(void) {
     rip_state_t s;
     comp_context_t ctx;
 
     TEST("1T begins, 1E ends text block");
     init_fixture(&s, &ctx);
-    /* 1T: x0=00 y0=00 x1=14(40) y1=14(40) res=00.  Total 10 chars. */
+    /* 1T: x0=00 y0=00 x1=14(40) y1=14(40) column=0 article=0. */
     feed_script(&s, &ctx, "!|1T0000141400|");
     if (!s.text_block.active) { FAIL("1T did not activate block"); return; }
     feed_script(&s, &ctx, "!|1E|");
@@ -1976,17 +2241,25 @@ static void test_query_unknown_variable_is_silent(void) {
     TEST("|1<ESC> says nothing for a variable it does not implement");
     init_fixture(&s, &ctx);
     tx_reset();
-    /* $DTW$, $COMPAT$ and $SBAROFF$ are CAPABILITY queries -- the driver
-     * carries "DTW", "COMPAT" and "SBAROFF" as known strings and answers
-     * them from its own state.  RIPlib implements none of them.
-     *
-     * It used to ask the HOST to put up an input form for any name it did
-     * not recognise.  With the offset bug that never fired; correcting the
-     * offset fired it eighty times across eleven corpus scenes.  A terminal
-     * does not interrupt the user to ask what DTW should be. */
-    feed_script(&s, &ctx, "!|1\x1b" "0000$DTW$|\r\n");
+    /* An unsupported host UI command must not request user input.
+     * $DTW$ is now implemented as a silent window-state change. */
+    feed_script(&s, &ctx, "!|1\x1b" "0000$SBAROFF$|\r\n");
+
     if (tx_len == 0) PASS();
     else FAIL("|1<ESC> prompted the host for an unimplemented capability");
+}
+
+static void test_query_unfinished_call(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const char expected[] = "A$SENV(POP$B$WORLD($C640:350\r";
+    TEST("query retains malformed calls and expands the next variable");
+    init_fixture(&s, &ctx);
+    tx_reset();
+    feed_script(&s, &ctx, "!|1\x1b" "0000$SENV(PUSH)$A$SENV(POP$B$WORLD($C$WORLD$^M|");
+    if (tx_len == (int)sizeof(expected)-1 && !memcmp(tx_capture, expected, sizeof(expected)-1))
+        PASS();
+    else FAIL("bad function syntax lost or swallowed adjacent query data");
 }
 
 static void test_zero_viewport_suppresses_drawing(void) {
@@ -4425,6 +4698,61 @@ static void test_l0_write_mode_W(void) {
     init_fixture(&s, &ctx);
     feed_script(&s, &ctx, "!|W03|");  /* mode=3 (XOR) */
     if (s.write_mode == 3) PASS(); else FAIL("|W did not set write_mode");
+}
+
+static void test_rejected_write_modes_preserve_style(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|W rejects out-of-range modes before narrowing");
+    init_fixture(&s, &ctx);
+    const char *bad[] = {"05", "74", "75", "78", "ZZ"};
+    for (size_t i = 0; i < sizeof(bad)/sizeof(bad[0]); i++) {
+        char wire[32];
+        snprintf(wire, sizeof(wire), "!|W03|W%s|", bad[i]);
+        feed_script(&s, &ctx, wire);
+        if (s.write_mode != 3) { FAIL("invalid |W replaced AND"); return; }
+    }
+    PASS();
+}
+
+static void test_rejected_line_styles_preserve_state(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|= validates selector, style and user mask as one change");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|=32000103|");
+    if (s.line_off_draw != 3 || s.line_style != 2) { FAIL("valid selector 3 refused"); return; }
+    unsigned pattern = s.line_pattern, thick = s.line_thick;
+    const char *bad[] = {"!|=05000101|", "!|=41000102|", "!|=04000003|"};
+    for (size_t i = 0; i < sizeof(bad)/sizeof(bad[0]); i++) {
+        feed_script(&s, &ctx, bad[i]);
+        if (s.line_style != 2 || s.line_off_draw != 3 ||
+            s.line_pattern != pattern || s.line_thick != thick) {
+            FAIL("malformed |= changed the current style"); return;
+        }
+    }
+    feed_script(&s, &ctx, "!|=04000100|");
+    if (s.line_style == 4 && s.line_thick == 1) PASS();
+    else FAIL("valid user pattern or minimum thickness refused");
+}
+
+static void test_region_text_rejects_extra_values(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|1t values above one neither paint nor advance the text block");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1T0000141400|1t2NO|1tZNO|");
+    if (!s.text_block.active || s.text_block.cur_y != 0) { FAIL("invalid line advanced"); return; }
+    feed_script(&s, &ctx, "!|1t1YES|");
+    if (s.text_block.cur_y == 16) PASS(); else FAIL("valid line refused");
+}
+
+static void test_paste_checks_trailing_digit(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|1P gates on its last digit independently of the paste mode");
+    init_fixture(&s, &ctx);
+    draw_set_color(0xAA);
+    draw_pixel(3, 3);
+    feed_script(&s, &ctx, "!|1C030305050|1P0U0U005|1P0V0U004|");
+    if (draw_get_pixel(30, 34) == 0 && draw_get_pixel(31, 34) == 0xAA) PASS();
+    else FAIL("wrong |1P trailing digit boundary");
 }
 
 static void test_l0_line_style_eq(void) {
@@ -7413,6 +7741,63 @@ static void test_load_icon_rop_and_stretch(void) {
     PASS();
 }
 
+static void test_hover_queries_after_clear(void) {
+    static const char *const clear[] = {"!|1K|\r\n", "!|*|\r\n", "!|T$MKILL$|\r\n"};
+    rip_state_t s; comp_context_t ctx;
+    TEST("|1K, |* and $MKILL$ forget the hovered field before slot reuse");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1\x1B" "5000E|1\x1B" "6000L|1M000A0A14140000000old|\r\n");
+    rip_mouse_event_state(&s, 20, 20, false);
+    if (tx_len != 1 || tx_capture[0] != 'E') { FAIL("missing initial enter"); return; }
+    for (size_t i = 0; i < sizeof(clear)/sizeof(clear[0]); ++i) {
+        tx_reset();
+        feed_script(&s, &ctx, clear[i]);
+        if (s.num_mouse_regions || s.query_hover_field != -1 || tx_len) {
+            FAIL("clear retained hover state or sent a spurious event"); return;
+        }
+        feed_script(&s, &ctx, "!|1M000A0A1E1E0000000new|\r\n");
+        rip_mouse_event_state(&s, 20, 20, false);
+        rip_mouse_event_state(&s, 20, 20, false);
+        if (tx_len != 1 || tx_capture[0] != 'E' || s.query_hover_field != 0) {
+            FAIL("replacement field did not fire exactly one enter"); return;
+        }
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|1\x1B" "6000$MKILL$|1M00280A2I140000000other|\r\n");
+    rip_mouse_event_state(&s, 85, 20, false);
+    if (s.num_mouse_regions || s.query_hover_field != -1 || tx_len) {
+        FAIL("leave query removed the target but enter still fired"); return;
+    }
+    PASS();
+}
+
+static void test_hover_queries_after_compaction(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|1k tracks a surviving hovered field and forgets a deleted one");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1\x1B" "5000E|1\x1B" "6000L|"
+                         "1M000A0A14140000000A|1M001E0A1O140000000B|"
+                         "1M00280A2I140000000C|\r\n");
+    rip_mouse_event_state(&s, 55, 20, false); /* B, index 1 */
+    if (s.query_hover_field != 1 || tx_len != 1 || tx_capture[0] != 'E') {
+        FAIL("failed to hover the middle field"); return;
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|1k000014140001|\r\n"); /* remove A */
+    rip_mouse_event_state(&s, 55, 20, false);
+    if (s.num_mouse_regions != 2 || s.query_hover_field != 0 || tx_len) {
+        FAIL("moving B to index zero caused a false hover transition"); return;
+    }
+    feed_script(&s, &ctx, "!|1k1E001O140001|\r\n"); /* remove B */
+    if (s.num_mouse_regions != 1 || s.query_hover_field != -1 || tx_len) {
+        FAIL("C inherited the deleted field's hover state"); return;
+    }
+    rip_mouse_event_state(&s, 85, 20, false); /* C now at index 0 */
+    rip_mouse_event_state(&s, 0, 0, false);
+    if (tx_len == 2 && !memcmp(tx_capture, "EL", 2)) PASS();
+    else FAIL("survivor missed an enter or leave");
+}
+
 static void test_query_event_order_off_and_quotes(void) {
     rip_state_t s; comp_context_t ctx;
     TEST("queries honor event ordering, quoted expressions, OFF and mouse fields");
@@ -7462,10 +7847,158 @@ static void test_host_command_delegation(void) {
     PASS();
 }
 
+static void test_extended_text_constraints(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("|1e guards column, article, flags and conditional highlight");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1e3W7DGRMD0100010000000000|");
+    if (!s.text_block.active || s.text_block.column || s.text_block.article != 1) {
+        FAIL("DRAGON.RIP extended text record"); return;
+    }
+    /* A failed record cannot erase the current text block. */
+    feed_script(&s, &ctx, "!|1e000014143000000000000000|1e000014143100040000000000|");
+    feed_script(&s, &ctx, "!|1e000014143100027400000000word|1e000014143100020000000000|");
+    feed_script(&s, &ctx, "!|J1S|1e00001414a100000000000000|1e000014143a00000000000000|J10|");
+    if (s.text_block.x0 != 140 || s.text_block.article != 1 || s.text_block.column) {
+        FAIL("invalid extended text replaced the prior block"); return;
+    }
+    feed_script(&s, &ctx, "!|1e000014143100007400000000|");
+    if (s.text_block.x0 == 0 && s.text_block.column == 3 && s.text_block.article == 1) PASS();
+    else FAIL("unused highlight rejected without search flag");
+}
+
+static void test_query_text_erase(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("$TWERASEEOL$ clears through the last cell and retains cursor");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0000090312|g0201|c0F|X0G0E|");
+    if (draw_get_pixel(16, 16) != s.palette[15]) { FAIL("erase setup"); return; }
+    feed_script(&s, &ctx, "!|1\x1b" "0000$tweraseeol$|");
+    if (!tx_len && s.tw_cur_x == 16 && s.tw_cur_y == 16 &&
+        draw_get_pixel(16, 16) == s.palette[0]) PASS();
+    else FAIL("query erase or cursor");
+}
+
+static void test_query_world_and_device(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const char query[] = "!|1\x1b" "0000$ripver$;$basemath$;$World$;"
+                                "$WORLDW$;$worldh$;$COORDSIZE$;$RESX$x$RESY$;"
+                                "$COLORS$;$COLORMODE$;$ISPALETTE$^M|";
+    static const char defaults[] = "RIPSCRIP032001;36;640:350;640;350;2;640x400;256;0;1\r";
+    static const char changed[] = "RIPSCRIP032001;64;1280:960;1280;960;2;640x400;256;0;1\r";
+    TEST("world and radix queries are distinct from device dimensions");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(defaults) - 1 || memcmp(tx_capture, defaults, tx_len)) {
+        FAIL("default device or EGA world response"); return;
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|J10|fZKQO|v01010202|J1S|");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(changed) - 1 || memcmp(tx_capture, changed, tx_len)) {
+        FAIL("world, device or radix confused after viewport change"); return;
+    }
+    tx_reset();
+    rip_session_reset(&s);
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(defaults) - 1 || memcmp(tx_capture, defaults, tx_len)) {
+        FAIL("session reset retained a previous world or radix"); return;
+    }
+    PASS();
+}
+
+static void test_query_text_window(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const char query[] = "!|1\x1b" "0000$TWFONT$;$CURX$,$CURY$;"
+                                "$ISEXTWIN$;$TWIN$;$CURSOR$^M|";
+    static const char initial[] = "3;0,0;0;YES;YES\r";
+    static const char extended[] = "1;0,0;1;YES;YES\r";
+    static const char hidden[] = "0;0,0;-1;NO;NO\r";
+    TEST("window queries report one-based fonts and relative cursor cells");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(initial) - 1 || memcmp(tx_capture, initial, tx_len)) {
+        FAIL("default text window was treated as hidden"); return;
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|b05050F0F0F0F00000000|");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(extended) - 1 || memcmp(tx_capture, extended, tx_len)) {
+        FAIL("extended font or window type"); return;
+    }
+    for (int font = 0; font <= 4; ++font) {
+        char scene[48], expected[32];
+        snprintf(scene, sizeof(scene), "!|w03050D091%d|g0201|m0B0C|", font);
+        snprintf(expected, sizeof(expected), "%d;2,1;0;YES;YES\r", font + 1);
+        tx_reset();
+        feed_script(&s, &ctx, scene);
+        feed_script(&s, &ctx, query);
+        if (tx_len != strlen(expected) || memcmp(tx_capture, expected, tx_len)) {
+            FAIL("standard font, window type or text cursor"); return;
+        }
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|1\x1b" "0000$coff$$cursor$;$twin$;$CON$$CURSOR$|");
+    if (tx_len != 10 || memcmp(tx_capture, "NO;YES;YES", 10)) {
+        FAIL("cursor visibility changed the window"); return;
+    }
+    tx_reset();
+    s.rip2_state.protected_text_window = 1;
+    feed_script(&s, &ctx, "!|1\x1b" "0000$DTW$|");
+    if (s.tw_hidden || tx_len) { FAIL("protected window deactivated"); return; }
+    s.rip2_state.protected_text_window = 0;
+    feed_script(&s, &ctx, "!|1\x1b" "0000$DTW$|");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(hidden) - 1 || memcmp(tx_capture, hidden, tx_len)) {
+        FAIL("hidden window exposed its retained state"); return;
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|*|");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(initial) - 1 || memcmp(tx_capture, initial, tx_len)) {
+        FAIL("reset did not restore the default window"); return;
+    }
+    PASS();
+}
+
+static void test_query_variable_names_and_dates(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const char query[] = "!|1\x1b" "0000$adow$;$DOY$;$WOY$;$AmPm$;"
+                                "$MixedKey$;$mixedkey$;$RLPROT$;$rlprot$|";
+    static const char december[] = "Sat;346;49;PM;MiXeD;;0;";
+    static const char january[] = "Thu;001;00;AM;MiXeD;;0;";
+    TEST("date names fold ASCII case while private and custom keys retain case");
+    init_fixture(&s, &ctx);
+    strcpy(s.host_date, "12/12/26");
+    strcpy(s.host_time, "12:00");
+    feed_script(&s, &ctx, "!|1D00000MixedKey=MiXeD|");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(december) - 1 || memcmp(tx_capture, december, tx_len)) {
+        FAIL("Saturday week number, noon or custom key"); return;
+    }
+    tx_reset();
+    strcpy(s.host_date, "01/01/26");
+    strcpy(s.host_time, "00:00");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(january) - 1 || memcmp(tx_capture, january, tx_len)) {
+        FAIL("week before first Sunday, midnight or custom key"); return;
+    }
+    PASS();
+}
+
 int main(void) {
     test_driver_fill_masks();
     test_load_icon_rop_and_stretch();
     test_query_event_order_off_and_quotes();
+    test_hover_queries_after_clear();
+    test_hover_queries_after_compaction();
     test_host_command_delegation();
     test_session_radix_and_fixed_exceptions();
     test_radix_negotiated_widths();
@@ -7501,6 +8034,9 @@ int main(void) {
     test_hidden_text_window_preserves_graphics();
     test_hidden_text_window_retains_definition();
     test_standard_text_cells();
+    test_standard_text_cursor();
+    test_standard_text_erase();
+    test_hidden_cell_commands();
     test_standard_text_flags();
     test_standard_text_edges();
     test_unsafe_file_query_does_not_queue_request();
@@ -7513,8 +8049,21 @@ int main(void) {
     test_bgi_fill_mapping();
     test_port_alpha_init_consistency();
     test_init_first_idempotent_for_arena();
+    test_extended_text_constraints();
+    test_query_text_erase();
+    test_query_world_and_device();
+    test_query_text_window();
+    test_query_variable_names_and_dates();
     test_esc_probe_responds();
     test_partial_esc_does_not_respond();
+    test_esc_zero_probe();
+    test_esc_rip_off_on();
+    test_esc_false_prefixes();
+    test_esc_text_window();
+    test_cell_csi_cursor();
+    test_cell_csi_erase_hidden();
+    test_cell_csi_boundaries();
+    test_esc_session_reset();
     test_comment_skipped();
     test_error_recovery_resyncs();
     test_soh_swallowed();
@@ -7660,6 +8209,8 @@ int main(void) {
     test_stamp_icon_unset_slot_falls_back_to_clipboard();
     test_save_and_stamp_icon_slot();
     test_save_icon_slot_updates_load_alias();
+    test_l1_cursor_selector();
+    test_l1_text_block_selectors();
     test_l1_text_block_lifecycle();
     test_scene_terminator_closes_text_block();
     test_text_xy_expands_variables();
@@ -7671,6 +8222,7 @@ int main(void) {
     test_style_attributes_and_reset();
     test_query_prefix_is_four();
     test_query_unknown_variable_is_silent();
+    test_query_unfinished_call();
     test_zero_viewport_suppresses_drawing();
     test_port0_permanent_is_not_protected();
     test_l1_file_query_mode_bound();
@@ -7697,6 +8249,10 @@ int main(void) {
 
     /* Wire-coverage tests for the 37 commands flagged by the spec-vs-test audit */
     test_l0_write_mode_W();
+    test_rejected_write_modes_preserve_style();
+    test_rejected_line_styles_preserve_state();
+    test_region_text_rejects_extra_values();
+    test_paste_checks_trailing_digit();
     test_l0_line_style_eq();
     test_l0_font_style_Y();
     test_l0_move_m();

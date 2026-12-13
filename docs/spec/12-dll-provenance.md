@@ -5,6 +5,85 @@ Global radix, icon stretch/ROP, exact brush masks and query protection
 are now implemented. D-40 supersedes the source-icon clipboard limitation
 in D-38/39. See ../crosswalk-audit.md for current boundaries.
 
+D-50 INSTALLED HELP AND SAMPLE STREAMS (2026-12-12).
+
+     See ../riptel-help/README.md for the complete help concordance,
+     source hashes and reproduction steps. The five advertised text
+     grids agree with D-47. The popup shortcut note is documentation
+     evidence only. RIPSCRIP.HLP strings 155 and 156 name the column
+     and article checks. NEWS.RIP exercises columns 0..3 of article 1.
+     See ../riptel-help/RESEARCH.md for the palette, font metrics and
+     the 81 additional streams identified by file signature.
+
+D-49 FONT DECORATION PATHS (2026-12-12).
+
+     Slot 55 (|q, 0x1C799) sets attribute bits at style offset +0x53.
+     The reader at 0x1A329 copies masks 4 and 8 into the argument
+     passed to 0x40ED0 at 0x1A409. After glyph processing, 0x421EB
+     tests the attribute word and 0x42229 calls 0x40A90. Separate
+     branches at 0x40AC1 and 0x40C70 construct line geometry.
+
+     In the horizontal case, mask 8 selects a line through the text,
+     consistent with strikeout. The shadow in RIPlib's stroke renderer
+     is a local choice. Mask 4 uses a separate font metric. The tests
+     do not establish all uses of masks 1 and 2, original font metrics
+     or pixel parity. See scripts/dll-font-effects-fixtures.py.
+
+D-48 COUNTED HEADER RECORDS AND VALUE GATES (2026-12-12).
+
+     The |h wrapper at 0x1CAE1 passes a decoded argument count and
+     vector to 0x1799E. The validator at 0x1774F reads revision,
+     flags and a record count. Revision must be at most 1, flags
+     at most 31. For a nonempty list, the last record must end at
+     the supplied argument count. The width table at 0x761B0 and
+     the jump tables at 0x17976 and 0x17B52 give these destinations.
+
+       Selector     Argument count including selector     Helper RVA
+          0                           3                    0x16BF4
+          1                           3                    0x16D58
+          2                           3                    0x16EC1
+          3                           3                    0x170C8
+          4                           3                    0x172C5
+          5                           5                    0x173F5
+          6                           2                    0x17658
+          7                           2                    0x176DD
+          8                           2                    0x176EF
+          9                           3                    0x17B7A
+
+     Names inferred from RIPSCRIP.HLP indexes 214..230 in sequence
+     and the arguments above are 0 button style, 1 graphics style,
+     2 drawing port, 3 text window, 4 palette, 5 environment, 6 mouse
+     fields, 7 audio and 8 graphics screen. This identifies the
+     record families. Their individual flag effects remain unverified.
+
+     Selector 9 is a live character-set selector. Its second argument
+     accepts 0 or 1 and is stored at [session+0x0E]->+0x10. Its third
+     argument counts toward the stride but the observed path never
+     reads the value. Changing it to 0, 1 or 63 left both the store
+     and dispatch of the following selector 7 unchanged. Keep it
+     reserved. The other nine effects were intercepted at entry.
+
+     scripts/dll-selector-fixtures.py enters the real wrapper with
+     decoded arguments. It checks each target and a short-record
+     refusal for each selector. It does not prove a wire encoding
+     for each record or test the full parser. The same script tests
+     |W at 0x2104A, |= at 0x1CD3F through 0x1CD92 and the independent
+     value gates for |1P at 0xD374 and |1t at 0x3C033. For |1c the
+     cursor must be below 10 at 0xDCDF. Both |1T selectors must be
+     below 36 at 0xA56D and 0xA589, even under a larger input radix.
+
+D-47 DORMANT 80×30 GRID (2026-12-12).
+
+     scripts/dll-grid-fixtures.py records the two mode inputs during
+     |w and checks the actual window grid for all five font sizes.
+     The mode function at 0x3DC6E consists of XOR AX,AX and RET.
+     With synthetic mode 1 the helpers choose 80 at 0xE3E7 and 30
+     at 0xE41D. For |b, the fixture observes the arguments at the
+     0x7988 boundary twice, with the actual mode and with a synthetic
+     one. Only the second run forces font 0 irrespective of the
+     request. See §11.5 DEAD.9 for the full comparison. No GUI,
+     physical screen or undocumented activation command was tested.
+
 D-45 INDEPENDENT GRAPHICS STYLE SELECTION (2026-09-25).
 
      The pinned DLL's 2Y handler (46E41) calls styleSlotProtect (390E4)
@@ -590,19 +669,15 @@ ripProductName()/ripVendorName()/ripProductPlatform() constants
 ("RIPscrip", "TeleGrafix Communications, Inc.", "Win32").  RIPTEL.EXE
 from the same install carries "3.1" and no 3.0.x string at all.
 
-"3.0.7" is an EXTERNAL label, not a self-report: bbs-land's artifact
-catalogue records a RIPSCRIP.DLL of that name as extracted from
-rtel3100.exe, and RIPlib adopted the label from there.  Whether that
-build is byte-identical to this one is unverified — the catalogue does
-not publish a hash.  Other RIPlib documents still use "3.0.7" as a
-shorthand for this driver; where they do, it means "the image with the
-MD5 above", which is the only identifier that is actually checkable.
-Treat the size+MD5 pair as authoritative and the version string as
-provenance metadata.
+The installed readme.txt says RIPtel Visual Telnet 3.1 and labels
+its driver 3.0.7. The bbs-land catalogue also uses 3.0.7 for a DLL
+from rtel3100.exe. No hash ties that external copy to this image.
+RIPSCRIP.RES retains a RIPterm v2.0 resource label. Use the image
+digest and size to identify the DLL, and 3.00.04 for its self-report.
 
-Every address in segments 11 and 12 is an absolute virtual address
-valid ONLY for this exact image.  A different build invalidates them
-all.  Verify the MD5 before relying on any recorded address.
+Addresses marked RVA are relative to the image base 0x10000000.
+Full addresses in the 0x100xxxxx range already include that base.
+Verify the image before comparing offsets across builds.
 
 Section layout:
 
@@ -1146,8 +1221,8 @@ arguments the stream actually supplies.
 This is the same mechanism §11.2 Erratum 1 already describes for the
 'b' collision, where RIP_SET_BASE_MATH and RIP_EXTENDED_TEXT_WINDOW
 are told apart by argument length.  The dispatch table shows it is
-not a special case but a general facility: '|h' accepts six distinct
-signatures.
+a general facility. For '|h', six table rows share the same handler.
+See D-48 for how that handler processes a decoded record list.
 
 IMPLEMENTATION CONSEQUENCE: a parser that binds one fixed arity per
 command letter cannot accept everything this driver accepts.  RIPlib
@@ -1224,26 +1299,10 @@ D-2  RESOLVED 2026-08-12.  Length-based signature dispatch implemented
      RIP_REGION_TEXT.  Region text is '|1t', which RIPlib already had, so
      correcting the letter lost nothing.
 
-     '|h' carries six signatures on one handler.  Lengths 4 and 6 are
-     unambiguous and now read their own layouts — previously they were
-     read with the 8-character layout, which pulled the id and flags from
-     past the end of the parameters.
-
-     CORRECTED 2026-08-12.  An earlier draft said the two 8-character
-     forms and the two 3-character forms were separated "on state we have
-     not recovered".  That was asserted without reading the handler, and
-     it is wrong.  '|h' (RVA 0x01CAE1) is a thin wrapper: after a
-     protection check it passes BOTH the parameter block and the argument
-     COUNT through to a shared routine at RVA 0x1001799E.  Selection is by
-     argument count, explicitly — there is no hidden state.
-
-     The six entries occupy consecutive slots 32-37 with character counts
-     8, 4, 6, 8, 3, 3.  Taking the first entry whose template fits the
-     available length gives 8 -> slot 32, 4 -> slot 33, 6 -> slot 34,
-     3 -> slot 36, which is exactly what RIPlib implements; the duplicate
-     entries are unreachable under that rule.  The internals of 0x1001799E
-     have not been traced, so first-match is the consistent reading rather
-     than a proven one.
+     '|h' has six dispatch rows. The original length-only interpretation
+     of these rows as independent commands was incomplete. See D-48
+     for the driver's counted list of typed records. RIPlib still
+     uses the length-based approximation described in §4.19.
 
      Corpus check: '|h' has ZERO uses across the 116 shipped scripts, so
      no real content depends on this either way.
@@ -1483,8 +1542,9 @@ D-8  '|1k' AND '|3D' — HOW FAR THE ANALYSIS ACTUALLY GOT.
      Corpus note: this entry and several others said "116-file corpus".
      The RIPtel 3.1 installation examined here ships 35 .RIP scenes
      (scripts/corpus-scan.py; 12,328 command instances, 70 distinct
-     opcodes).  Where 116 appears in older text it refers to a larger
-     collection catalogued elsewhere, not to what was measured.
+     opcodes). The wider count of 116 includes 81 auxiliary streams
+     in the same installation. scripts/corpus-scan.py --all-streams
+     finds 24,604 lexical tokens and 73 keys. See D-50 for scope.
 
 D-5  RESOLVED 2026-08-12.  FOUR DRIVER COMMANDS WERE UNIMPLEMENTED.
      Measured by diffing the dispatch table against RIPlib's handler

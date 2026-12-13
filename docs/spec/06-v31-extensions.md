@@ -110,16 +110,15 @@ rotation to direction 3 and a 270-degree rotation to direction 2.
 §A2G.3  FONT ATTRIBUTE RENDERING
 ---------------------------------------------------------------------
 
-The RIP_FONT_ATTRIB command (|q) was present in v3.0 but the DLL
-never applied the attribute bits to the rendered output. The bits
-were parsed and stored but had no visual effect.
+RIP_FONT_ATTRIB (|q) controls font attributes. The shipping RIPtel
+3.00.04 driver reads masks 4 and 8 after glyph processing. Its helper
+at RVA 0x40A90 constructs two distinct line decorations. For horizontal
+text, mask 8 places a line through the text, consistent with strikeout.
+Mask 4 uses a separate font metric. The observed path does not establish
+a visual effect for masks 1 and 2. See §12 D-49 and
+scripts/dll-font-effects-fixtures.py for the geometry tests.
 
-LETTER CORRECTED 2026-08-12: this section previously placed the
-command on '|f'.  The driver's '|f' is RIP_SetWorldFrame; font
-attributes are on '|q'.  §A2G.3 therefore MOVES rather than being
-withdrawn — the feature is real, the letter was wrong.
-
-v3.1 implements all four attribute effects for BGI stroke fonts:
+RIPlib v3.1 implements the following local effects for BGI stroke fonts:
 
      Bit 0 (0x01) — BOLD:
           Each stroke segment is drawn twice: once at the normal
@@ -142,7 +141,7 @@ v3.1 implements all four attribute effects for BGI stroke fonts:
           For vertical text, a vertical underline bar is drawn
           2 pixels left of the string origin.
 
-     Bit 3 (0x08) — SHADOW:
+     Bit 3 (0x08) — SHADOW (RIPlib only):
           The entire string is rendered twice: first in a dimmed
           shadow color offset (1, 1) pixels from the origin, then
           in the normal color at the origin. The shadow color is
@@ -150,9 +149,10 @@ v3.1 implements all four attribute effects for BGI stroke fonts:
 
                shadow_color = (color >> 1) & 0x6D
 
-Attributes are cumulative — bold+italic+underline is valid.
-Attributes only affect BGI stroke fonts (font IDs 1-10). The
-bitmap font (ID 0) ignores attributes.
+RIPlib allows combinations such as bold, italic and underline on
+BGI stroke fonts (IDs 1–10). The bitmap font (ID 0) ignores them.
+RIPtel's handler at 0x1C799 ORs the supplied bits into the active
+style. In that driver a zero mask leaves earlier bits set (§12 D-46).
 
      Wire format: !|q03|      (bold + italic)
                   !|q07|      (bold + italic + underline)

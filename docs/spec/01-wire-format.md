@@ -100,16 +100,13 @@ Commands are organized into levels. The first character(s) after
      (none)    0       Core drawing commands (v1.54)
      1         1       Interactive commands (v1.54)
      2         2       Drawing Port system (v2.0+)
-     9         3       Reserved for future use
+     3         3       Delay (|3D) and |3e
+     9         9       Host services (|9ESC, |9D, |9G, |9R, |9U)
 
-**Note (implementation):** RIPlib parses and tracks a Level 3 routing state
-internally for forward compatibility with future protocol revisions. No
-command letters are currently assigned to Level 3, and unrecognized Level 3
-commands are silently dropped rather than triggering an error. The exact
-prefix byte that selects Level 3 is currently under reconciliation between
-this spec table and the implementation (tracked as candidate C-010 in
-`design/decisions.md`); consumers should not yet rely on Level 3 routing
-in production wire streams.
+The prefix is a literal byte in the dispatch table. In particular,
+|3D and |9D perform different operations. RIPlib retains four legacy
+level-3 aliases for service commands besides its local extensions.
+Use level 9 for the shipping service keys. See §13 slots 122–128.
 
 Level 0 commands have NO prefix — the command letter immediately
 follows the '|' delimiter:
@@ -284,57 +281,47 @@ The '<>' separator is used in button text to delimit fields:
 
 Example — button with icon, label, and host command:
 
-     !|1U0A0F0U160100MYICON<>Click Here<>SELECTION 1\r|
+     !|1U0A0F0U160100MYICON<>Click Here<>SELECTION 1^M|
 
 
 ---------------------------------------------------------------------
 1.7  ESC[! AUTO-DETECTION
 ---------------------------------------------------------------------
 
-BBS hosts detect RIPscrip-capable clients by sending the ANSI
-probe sequence:
+Four ANSI controls are documented in RIPSCRIP_v154.DOC and
+RIPSCRIP_v2A4.PRN and were verified with RIPtel 3.1 over loopback.
 
-     ESC [ !
+     Bytes           Spelling   Effect
+     1B 5B 21        ESC[!      Request protocol identification
+     1B 5B 30 21     ESC[0!     Same request
+     1B 5B 31 21     ESC[1!     Disable RIP processing, send raw text to ANSI
+     1B 5B 32 21     ESC[2!     Resume RIP processing
 
-     Hex: 1B 5B 21
+An enabled RIPtel client sent the 14 bytes RIPSCRIP030001 without
+a line ending. With a bare ESC[! it waited through a 1.35-second
+observation interval and replied after the next space. A following
+CR, LF or ESC also worked. End a standalone probe with CR and
+accept the 14-byte ID without waiting for a newline. Two adjacent
+probes produced two consecutive IDs. No reply was observed while
+processing was disabled. The re-enable control remains recognized.
 
-The client responds with its protocol version string:
+RIPlib retains its immediate response RIPSCRIP032001\n, 15 bytes
+including LF. This identifies the RIPlib 3.2 extensions. Bytes 0–7
+are RIPSCRIP, bytes 8–9 the major, 10–11 the minor, and 12–13 the
+vendor/sub digits. Compare RIPSCRIP015400, RIPSCRIP030001 and
+RIPSCRIP031001. The executable version, DLL product version and
+Telnet terminal type are separate identifiers.
 
-     RIPSCRIP<version><vendor><sub>\n
-
-     Example: RIPSCRIP015400\n   (v1.54, vendor 0, sub 0)
-              RIPSCRIP031001\n   (v3.1, vendor 0, sub 1)
-              RIPSCRIP032001\n   (v3.2, vendor 0, sub 1)
-
-Format of the version string:
-
-     Position   Length   Field
-     --------   ------   -----
-     0-7        8        "RIPSCRIP" literal
-     8-9        2        Major version (01 = v1, 03 = v3)
-     10-11      2        Minor version (54 = .54, 10 = .1)
-     12-13      2        Vendor/sub code (00 = standard)
-
-The client MUST detect the ESC[! sequence in the incoming byte
-stream and respond immediately. The sequence may appear at any
-point in the data stream, not just at line boundaries.
-
-State machine for detection:
-
-     State 0: idle
-         byte == 0x1B (ESC) → State 1
-     State 1: got ESC
-         byte == 0x5B ([)   → State 2
-         else               → flush ESC to VT100, State 0
-     State 2: got ESC[
-         byte == 0x21 (!)   → send response, State 0
-         else               → flush ESC[ to VT100, State 0
-
-After the BBS receives the version response, it activates RIPscrip
-mode and begins sending '!' triggered commands.
-
+In the idle parser RIPlib holds ESC, then '[' and at most one of
+'0', '1' and '2' across receive boundaries until it can distinguish
+these controls from unrelated ANSI sequences. rip_set_ansi_handler
+provides a per-session byte callback. Disabling RIP also prevents
+display commands, SOH/STX frames and conditional expansion from
+consuming raw terminal text. A session reset re-enables RIP and
+clears partial probes. See ../riptel-help/PARITY.md.
 
 ---------------------------------------------------------------------
+
 1.8  COMMAND TRIGGER RULES
 ---------------------------------------------------------------------
 
@@ -350,33 +337,26 @@ A '!' character appearing mid-line (after printable characters
 without an intervening line break) is passed through to the
 text renderer as a literal exclamation mark.
 
-v3.1 RELAXATION: RIPlib also accepts '!'
-after ANSI CSI sequence terminators. This handles BBSes that send
-clear-screen followed by RIPscrip on the same line:
-
-     ESC[2J!|*|          (clear screen + RIP reset, same line)
-
-This relaxation is backward-compatible — it only accepts '!' in
-positions where the original spec would have triggered an error
-or ignored the sequence.
-
+A completed ANSI escape sequence does not by itself authorize a
+mid-line '!'. For example, in a running line of text an SGR color
+change followed by !|H is ordinary text. Use a newline or use SOH
+(01 hex) or STX (02 hex) followed by '|' for a mid-line command.
+A literal '!' without the following bar is preserved.
 
 ---------------------------------------------------------------------
+
 1.9  FRAME TERMINATION
 ---------------------------------------------------------------------
 
-A RIPscrip frame ends when:
-
-     1. A '|' (0x7C) is encountered — end of command
-     2. A CR (0x0D) or LF (0x0A) is encountered — implicit end
-     3. End of data stream — implicit end (incomplete command)
-
-If a command is interrupted by CR/LF before the terminating '|',
-the parser should process the partial command if enough parameters
-have been received. Missing parameters default to zero.
-
+A bar (7C) dispatches the preceding command and permits another
+command in the same chain. CR, LF or FF dispatches the pending
+command and returns the parser to idle, except when escaped for
+continuation. End of a receive buffer is never a terminator.
+Handlers apply their own minimum-length rules. A stream ending
+inside an unterminated command cannot assume implicit zero padding.
 
 ---------------------------------------------------------------------
+
 1.10  MULTI-COMMAND CHAINING
 ---------------------------------------------------------------------
 
@@ -396,8 +376,9 @@ an entire screen of drawing commands. The parser processes each
 
 Example — draw a red filled rectangle then a white text label:
 
-     !|c0F|B0A0F0U16|@0C11Hello|
+     !|S0104|c0F|B0A0F0U16|@0C11Hello|
 
+     S0104      → select solid red fill
      c0F        → set draw colour to index 15 (EGA white)
      B0A0F0U16  → filled bar from (10,15) to (30,42)
      @0C11Hello → text at (12,37): "Hello"

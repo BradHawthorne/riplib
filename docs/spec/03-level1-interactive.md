@@ -54,7 +54,7 @@ and a mouse click sends GO. See §12 D-15.
      num         2       00        Obsolete region number
      x0,y0       XY      coords    Top-left corner
      x1,y1       XY      coords    Bottom-right corner
-     clk         1       0-1       Invert the region while pressed
+     clk         1       0-1       RIPscrip 1.54 inversion (3.x below)
      clr         1       0-1       Reset the scene after dispatch
      hotkey      2       0-255     Optional in RIPtel 3.x, 00 for 1.54
      res         3       0         Reserved
@@ -76,6 +76,30 @@ to draw while pressed. A nonzero clr requests the environment reset
 after dispatch (DLL RVAs 0x02C3DF and 0x016220). RIPlib applies its
 graphics and window reset without moving an external console cursor.
 
+RIPtel 3.x keyboard handling (|1M and |1U)
+
+With hotkeys enabled, the driver searches the shared region table
+newest first (RVAs 0x50DF → 0x50F5 → 0x556F). It uppercases incoming
+ASCII letters and compares the result with the byte stored at +0x2B.
+Store X to match X or x. A stored lowercase x matches neither.
+A stored 255 matches any key (0x55C6), so a newer wildcard can win
+over an older explicit match.
+
+For |1M clk and |1U flags alike, wire mask 2 also matches Enter and
+mask 4 matches Escape. The driver tests internal masks 0x20 and 0x40
+at 0x55CB–0x55DF. These aliases can coexist with an explicit hotkey.
+For example, |1M clk=3 selects inversion and Enter.
+
+The path through 0x5116 → 0x2C424 passes the field's text or the
+button's third segment to the command processor at 0x4AB3E. The tests
+in scripts/dll-mouse-field-fixtures.py stop at that boundary. They
+do not establish what bytes reach the network.
+
+RIPlib exposes the plain field's hotkey as metadata, retains the low
+inversion bit of clk, and leaves key matching to the application.
+Its button flags have local meanings that conflict with those two
+RIPtel keyboard aliases.
+
 RIPlib button behavior (|1U):
      1. If MF_TOGGLE: XOR-invert region visually, toggle active
      2. If MF_SEND_CHAR and hotkey != 0: send hotkey + CR
@@ -83,10 +107,11 @@ RIPlib button behavior (|1U):
      4. First matching region wins (newest first)
      5. One-shot: region deactivates after click (unless toggle)
 
-RIP_BUTTON's flags field is a wire value. The corresponding RIPlib
-flags use a separate numbering scheme.
+RIPlib maps the following |1U wire bits into its own flag byte.
+RADIO and TOGGLE are local button behaviors. Do not infer the
+RIPtel keyboard behavior from RIPlib's internal flag names.
 
-     RIP_BUTTON flags field (wire, §3.4):
+     RIPlib interpretation of RIP_BUTTON flags (§3.4):
 
      Bit   Selects
      ---   ---------------------------------------
@@ -98,7 +123,7 @@ flags use a separate numbering scheme.
 
      Value   Name            Set by
      -----   -----------     ---------------------------
-     0x01    MF_INVERT       |1M clk
+     0x01    MF_INVERT       |1M clk bit 0
      0x02    MF_HAS_LABEL    label present
      0x04    MF_ACTIVE       always set on registration
      0x08    MF_SEND_CHAR    |1U flags bit 0
@@ -179,11 +204,11 @@ handling.
      res         1       0         Reserved
      text        var     ASCII     icon<>label<>host_command
 
-Slot 107 records XY, XY, XY, XY, mega2, mega1, mega1. The button's
-hotkey can replace its click payload through MF_SEND_CHAR. A plain
-RIPtel mouse field (§3.2) also carries a hotkey but sends the host
-text on click. The button dispatch flags MF_SEND_CHAR, MF_RADIO and
-MF_TOGGLE apply only to buttons. See D-15.
+Slot 107 records XY, XY, XY, XY, mega2, mega1, mega1. In RIPlib,
+MF_SEND_CHAR can substitute the button hotkey for its click payload.
+MF_SEND_CHAR, MF_RADIO and MF_TOGGLE apply only to RIPlib buttons.
+See §3.2 for the shared RIPtel 3.x keyboard path and the different
+interpretations of flags 2 and 4. See also §12 D-15.
 
 Text segmentation: a lone segment with no '<>' is the LABEL only and
 does not become the host command.  A button whose host command is empty
@@ -244,12 +269,13 @@ Pastes the clipboard buffer to screen position (x,y).
      ---------   -----   -------   -----------
      x,y         XY,XY   coords    Destination position
      mode        2       0-4       Write mode for paste
-     res         1       0         Reserved
+     res         1       0-4       Trailing selector, normally 0
 
-     Note: dispatch slot 102 records a fourth field, a single reserved
-     digit, which this table previously omitted.  RIPlib gates on
-     `len >= 7` accordingly.  (Slot 103 is the LOWERCASE '|1p', a
-     different command taking one mega4.)
+     Slot 102 checks the trailing digit independently at 0xD374.
+     It passes mode to the blitter at 0xD3B7. RIPlib requires all
+     seven characters and skips the paste if the last digit exceeds
+     4, even for a valid mode. The separate lowercase |1p (slot 103)
+     takes one mega4.
 
 
 ---------------------------------------------------------------------
@@ -258,27 +284,28 @@ Pastes the clipboard buffer to screen position (x,y).
 
      Function:     Begin Text Block
      Command:      |1T
-     Arguments:    x0:XY y0:XY x1:XY y1:XY res:1 res:1
-     Format:       !|1T<x0><y0><x1><y1><res><res>|
+     Arguments:    x0:XY y0:XY x1:XY y1:XY column:1 article:1
+     Format:       !|1T<x0><y0><x1><y1><column><article>|
 
 Defines a rectangular region for flowing text. Subsequent
-RIP_REGION_TEXT commands ('t') render text lines within this
+RIP_REGION_TEXT commands (|1t) render text lines within this
 region, advancing the cursor downward after each line.
 
      Parameter   Width   Range     Description
      ---------   -----   -------   -----------
      x0,y0       XY,XY   coords    Top-left of text region
      x1,y1       XY,XY   coords    Bottom-right
-     res         1       0         Reserved (record field 5)
-     stretch     1       0-1       Stretch to the icon-style box
-                                      (bounded; above 1 the driver
-                                      reports "Invalid stretch
-                                      parameter" and draws nothing)
+     column      1       0-35      Column index
+     article     1       0-35      Article index
 
-     Note: dispatch slot 105 splits the reserved tail into two single
-     digits.  The total is unchanged at ten characters by default, so
-     the wire bytes are the same and only the split differs; RIPlib
-     reads the four coordinates and ignores both digits.
+Slot 105 records two separate one-digit indices. The driver checks
+column at 0xA56D and article at 0xA589, each against 36. NEWS.RIP
+selects article 1 with |1A010000 and then uses |1T tails 01, 11, 21
+and 31 for columns 0 through 3 of that article.
+
+RIPlib requires the ten-character prefix at the default coordinate
+width and exposes both indices as text_block.column and
+text_block.article. Drawing still follows the block rectangle.
 
 
 ---------------------------------------------------------------------
@@ -295,10 +322,12 @@ Advances the Y cursor by one line height (16px for bitmap font).
 
      Parameter   Width   Range     Description
      ---------   -----   -------   -----------
-     justify     1       0-1       0=left, 1=justified
+     justify     1       0-1       0=left, 1=request justification
      text        var     ASCII     Text to render
 
-Also appears as Level 0 't' in some protocol versions.
+RIPtel tests the selector at 0x3C033. RIPlib left-aligns both 0 and
+1 in the bitmap renderer. Full justification is unimplemented. A
+value above 1 neither draws text nor advances the cursor.
 
 
 ---------------------------------------------------------------------
@@ -419,7 +448,7 @@ not a persistent filesystem write.
 
 
 ---------------------------------------------------------------------
-3.13  RIP_PLAY_AUDIO — Play Audio File
+3.13  RIP_SELECT_ARTICLE — Select Article
 ---------------------------------------------------------------------
 
      Function:     Select Article
@@ -428,38 +457,13 @@ not a persistent filesystem write.
      Format:       !|1A<article><res>|
      Example:      !|1A010000|      article=1
 
-Selects which article (message, document) is current. The index is
-bounded to 0-35 -- a 36-entry table, the same size as the port and
-style tables -- and "Invalid article number" is reported above that.
+Selects the current article. Slot 86 (RVA 0xDC58) reads the first
+argument and reports "Invalid article number" for indices above 35.
+The record requires six characters, including four reserved digits.
+NEWS.RIP selects article 1 before defining its columns with |1T (§3.7).
 
-**This is not an audio command.** It was documented and implemented as
-RIP_PLAY_AUDIO until 2026-08-14. Slot 86 (RVA `0x00DC58`) loads ONE
-argument, compares it against `0x24`, names itself `RIP_SelectArticle()`
-in its own diagnostic, and never touches args[1] or any string. The
-driver's real audio command is `|1w` (§3.21). "article" is a
-document-navigation term throughout this driver --
-`tvarProcOVERFLOW(article,PREV,SETVERBOSE)` sits beside "Beginning of
-document". The single `|1A` in the shipped corpus is in NEWS.RIP and
-selects article 1.
-
-RIPlib records the index and emits nothing: choosing an article is a
-session concept, not a rendering one. See 14-divergence-register.md
-§14.5.
-
-     Note: dispatch slot 86 records mega2 + mega4, so the fixed prefix
-     is SIX characters and the filename starts there.  This mattered:
-     NEWS.RIP sends "|1A010000" - exactly the six fixed characters and
-     no filename at all - so reading the name from offset 2 took "00"
-     as a filename and emitted a sound request for it.  That was the
-     only host traffic any of the 35 corpus scenes produced during
-     passive replay.  See D-25.
-
-     The handler at slot 86 names itself RIP_SelectArticle in its own
-     diagnostics, which does not match the RIP_PLAY_AUDIO reading this
-     section documents.  The FIELD LAYOUT above is settled - both
-     readings agree on mega2 + mega4 + string - but the SEMANTICS are
-     not, and the name is recorded here rather than resolved.  See
-     13-dll-command-table.md and 14-divergence-register.md 14.5.
+RIPlib records a valid index in selected_article and emits nothing.
+Audio requests use |1w (§3.21). See §14.5.
 
 
 ---------------------------------------------------------------------
@@ -468,8 +472,8 @@ session concept, not a rendering one. See 14-divergence-register.md
 
      Function:     Play MIDI
      Command:      |1Z
-     Arguments:    filename (free-form text)
-     Format:       !|1Z<filename>|
+     Arguments:    mode:2 res:2 filename
+     Format:       !|1Z<mode><res><filename>|
 
 Requests MIDI playback.  Forwarded to the host audio subsystem
 via the TX FIFO; RIPlib itself does not synthesize MIDI.
@@ -480,12 +484,14 @@ via the TX FIFO; RIPlib itself does not synthesize MIDI.
 ---------------------------------------------------------------------
 
      Function:     Set Icon/Image Display Mode
-     Command:      |1S
-     Arguments:    mode:2
-     Format:       !|1S<mode>|
+     Command:      |1i     (lowercase)
+     Arguments:    x0:XY y0:XY x1:XY y1:XY flags:4 res:12
+     Format:       !|1i<x0><y0><x1><y1><flags><res>|
 
-Sets the display mode for subsequent icon blits (normal,
-stretched, tiled, etc.).
+Sets the image presentation rectangle and flags. Slot 98 (RVA
+0xC39A) records 24 characters at the default coordinate width.
+RIPlib requires the entire record, stores the rectangle and low
+byte of flags, and ignores the twelve reserved digits. See §12 D-16.
 
 
 ---------------------------------------------------------------------
@@ -601,19 +607,28 @@ request so an embedding application can provide a custom font.
      Arguments:    flags:3 res:2 varname
      Format:       !|1Q<flags><res><varname>|
 
-Extended version of the query system. Routes to the same
-handler as the ESC-based QUERY command but with additional
-flags for response formatting.
+This is a RIPlib compatibility extension for application and user
+variables. The five-character prefix is skipped. There is no |1Q
+entry in the pinned DLL. For the native four-character query use
+the following opcode.
 
-     Parameter   Width   Range     Description
-     ---------   -----   -------   -----------
-     flags       3       0-46655   Query flags
-     res         2       0         Reserved
-     varname     var     ASCII     Variable name to query
+3.20.1  RIP_QUERY — Driver query and resident requests
 
+     Command:      |1<ESC>   (ESC is the single byte 1B hex)
+     Arguments:    mode:1 target:1 res:2 text
 
+Mode zero expands the text now. A loopback example with the 1B byte
+represented symbolically is !|1<ESC>0000$WORLD$^M|. The default
+world is 640:350. A trailing ^M requests Return. Telnet framing can
+encode the resulting CR differently from the raw parser callback.
+Modes 1 and 2 store deferred requests. Modes 3 and 4 select port and
+text-window slots. Modes 5 and 6 track field entry and exit. $OFF$
+clears a stored request. Deletion and renumbering of mouse fields
+invalidate or remap the hover index so a new field can receive an
+entry event at a reused slot. See §7 for lookup and host boundaries.
 
 ---------------------------------------------------------------------
+
 3.21  RIP_PlayAudio — Play an Audio File
 ---------------------------------------------------------------------
 
@@ -646,6 +661,39 @@ CMD_PLAY_SOUND marker, and dispatch it to their own sound subsystem.
      `RIP_PlayAudio` on its error path, and this driver imports
      `sndPlaySoundA` and `PlaySoundA` from WINMM.  No corpus scene
      sends `|1w`.  See 14-divergence-register.md §14.5.
+
+
+---------------------------------------------------------------------
+3.22  RIP_SET_MOUSE_CURSOR — Select Mouse Cursor
+---------------------------------------------------------------------
+
+     Function:     Set Mouse Cursor
+     Command:      |1c     (lowercase)
+     Arguments:    cursor:2 res:4
+     Format:       !|1c<cursor><res>|
+     Example:      !|1c090000|
+
+The fixed record is six characters. RIPtel checks the full cursor
+number at 0xDCDF. RIPlib rejects truncated records, cursor numbers
+outside 0–9 and changes to protected environments. It stores a
+valid selection in mouse_cursor_id for the embedding application
+to draw.
+
+---------------------------------------------------------------------
+3.23  RIP_BeginExtendedText — Extended text block
+---------------------------------------------------------------------
+
+     Command:      |1e
+     Arguments:    x0:XY y0:XY x1:XY y1:XY column:1 article:1
+                   flags:4 highlight:2 res:8 search_words
+     Example:      !|1e3W7DGRMD0100010000000000|
+
+The 24-character default prefix occurs in DRAGON.RIP. Slot 93
+checks column 0..35, article 1..35 and flags 0..3 at DLL RVAs
+0xA660 through 0xA687. Mask 2 enables search highlighting. Only
+then does 0xA6FD require a highlight color no greater than 255.
+RIPlib retains the text region and column/article selectors.
+The search list parser and highlighting are unimplemented.
 
 =====================================================================
 ==                    END OF SEGMENT 3                              ==

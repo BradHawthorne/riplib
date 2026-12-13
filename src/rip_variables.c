@@ -255,8 +255,20 @@ int rip_expand_variables(rip_state_t *s,
         }
 
         /* Variable name occupies in[i+1 .. j-1] */
-        const char *vname = in + i + 1;
+        const char *raw_name = in + i + 1;
+        const char *vname = raw_name;
         int vlen = j - i - 1;
+        /* RIPtel accepts $world$, $World$ and $WORLD$. Fold only the
+         * built-in name, never the payload, the source or a stored key.
+         * The longest folded name is ten bytes. */
+        char folded[10];
+        if (vlen <= (int)sizeof(folded)) {
+            for (int k = 0; k < vlen; ++k) {
+                char c = raw_name[k];
+                folded[k] = (c >= 'a' && c <= 'z') ? (char)(c - 'a' + 'A') : c;
+            }
+            vname = folded;
+        }
         char val[64];
         int vval_len = -1; /* -1 = unrecognized, emit literal */
 
@@ -308,9 +320,27 @@ int rip_expand_variables(rip_state_t *s,
           * $PROT$ returned something the record never defined.  The RL prefix
           * cannot collide with a driver name.
           * 0=EGA(640x350), 1=VGA(640x480), 2=SVGA, 3=XGA, 4=HIGH. */
-        } else if (vlen == 6 && memcmp(vname, "RLPROT", 6) == 0) {
+        } else if (vlen == 6 && memcmp(raw_name, "RLPROT", 6) == 0) {
             vval_len = snprintf(val, sizeof(val), "%u", s->resolution_mode);
             if (vval_len < 0) vval_len = 0;
+        } else if (vlen == 8 && memcmp(vname, "BASEMATH", 8) == 0) {
+            vval_len = snprintf(val, sizeof(val), "%d", s->mega_base == 64 ? 64 : 36);
+        } else if ((vlen == 5 || (vlen == 6 && (vname[5] == 'W' || vname[5] == 'H'))) &&
+                   memcmp(vname, "WORLD", 5) == 0) {
+            /* The unset frame is the EGA world, independent of the
+             * device framebuffer, current viewport and coordinate radix. */
+            int w = s->world_w ? s->world_w : 640;
+            int h = s->world_h ? s->world_h : 350;
+            if (vlen == 5)
+                vval_len = snprintf(val, sizeof(val), "%d:%d", w, h);
+            else
+                vval_len = snprintf(val, sizeof(val), "%d", vname[5] == 'W' ? w : h);
+        } else if (vlen == 4 && (memcmp(vname, "RESX", 4) == 0 ||
+                                 memcmp(vname, "RESY", 4) == 0)) {
+            /* RIPlib's 640x400 indexed target, not the 640x350 world. */
+            vval_len = snprintf(val, sizeof(val), "%d", vname[3] == 'X' ? 640 : 400);
+        } else if (vlen == 6 && memcmp(vname, "COLORS", 6) == 0) {
+            vval_len = snprintf(val, sizeof(val), "%u", (unsigned)UINT8_MAX + 1u);
         } else if (vlen == 9 && memcmp(vname, "COLORMODE", 9) == 0) {
             /* $COLORMODE$ returns 0 in palette-mapping mode, or the RGB
              * bits/component value (1..8) in direct RGB mode. */
@@ -323,8 +353,8 @@ int rip_expand_variables(rip_state_t *s,
         } else if (vlen == 9 && memcmp(vname, "ISPALETTE", 9) == 0) {
             val[0] = '1';
             vval_len = 1;
-        } else if (vlen == 4 && vname[0] == 'A' && vname[1] == 'P' &&
-                   vname[2] == 'P' && vname[3] >= '0' && vname[3] <= '9') {
+        } else if (vlen == 4 && memcmp(raw_name, "APP", 3) == 0 &&
+                   raw_name[3] >= '0' && raw_name[3] <= '9') {
             /* $APP0$-$APP9$ — application-defined variables */
             int idx = vname[3] - '0';
             vval_len = (int)rip_strnlen(s->app_vars[idx], sizeof(s->app_vars[0]));
@@ -412,9 +442,6 @@ int rip_expand_variables(rip_state_t *s,
             val[0] = '\0';
             vval_len = 0;
 
-        /* $YEAR$ — 4-digit current year.
-         * DLL ripTextVarEngine @ 0x026218, handler @ 0x0390CA.
-         * Use host_date if synced (via rip_sync_date_byte); fall back to local RTC. */
         /* $YEAR$ is the TWO-digit year; $FYEAR$ is the four-digit one.
          * Both names are present as distinct strings in RIPSCRIP.DLL 3.0.7.
          * RIPlib returned four digits from $YEAR$ until 2026-08-12, which is
@@ -466,16 +493,13 @@ int rip_expand_variables(rip_state_t *s,
             vval_len = snprintf(val, sizeof(val), "%02d", week);
             if (vval_len < 0) vval_len = 0;
 
-        /* $COMPAT$ — compatibility level string.
-         * DLL: reports a numeric mode flag used by host to detect capability.
-         * RIPlib:return "1" (basic compatibility, level 1 extensions present). */
         /* $RLCOMPAT$ — RIPlib compatibility level.
           * RENAMED from $COMPAT$ 2026-08-12 (X1).  In the record
           * $COMPAT(env)$ drops an environment to 1.54 settings — the standard
           * legacy-mode call, with 21 uses in the shipped corpus.  Occupying
           * the bare name meant a host could not tell a compliant terminal
           * from RIPlib. */
-        } else if (vlen == 8 && memcmp(vname, "RLCOMPAT", 8) == 0) {
+        } else if (vlen == 8 && memcmp(raw_name, "RLCOMPAT", 8) == 0) {
             vval_len = snprintf(val, sizeof(val), "1");
             if (vval_len < 0) vval_len = 0;
 
@@ -484,6 +508,7 @@ int rip_expand_variables(rip_state_t *s,
          * RIPlib:zero the mouse region table immediately. */
         } else if (vlen == 5 && memcmp(vname, "MKILL", 5) == 0) {
             s->num_mouse_regions = 0;
+            s->query_hover_field = -1;
             val[0] = '\0';
             vval_len = 0;
 
@@ -492,17 +517,51 @@ int rip_expand_variables(rip_state_t *s,
          * $COPY(type,source,dest,...)$ to copy data tables, entries and save
          * slots; the bare name was RIPlib's own shorthand for "write mode
          * COPY" and had to move off it. */
-        } else if (vlen == 6 && memcmp(vname, "RLCOPY", 6) == 0) {
+        } else if (vlen == 6 && memcmp(raw_name, "RLCOPY", 6) == 0) {
             s->write_mode = 0;
             draw_set_write_mode(0);
             val[0] = '\0';
             vval_len = 0;
 
-        /* $COFF$ — cursor off (hide hardware cursor).
-         * DLL: calls cursor hide callback.  RIPlib:no hardware cursor;
-         * no-op but recognised so the variable doesn't pass through as literal. */
-        } else if (vlen == 4 && memcmp(vname, "COFF", 4) == 0) {
-            val[0] = '\0';
+        /* RIPtel mode-zero queries distinguish a hidden window from
+         * the default full-screen window delegated to the host. */
+        } else if (vlen == 6 && memcmp(vname, "TWFONT", 6) == 0) {
+            int font = s->etw_cell_w ? s->etw_font_id : s->tw_font_size;
+            vval_len = snprintf(val, sizeof(val), "%d", s->tw_hidden ? 0 : font + 1);
+        } else if (vlen == 8 && memcmp(vname, "ISEXTWIN", 8) == 0) {
+            vval_len = snprintf(val, sizeof(val), "%d",
+                                s->tw_hidden ? -1 : (s->etw_cell_w != 0));
+        } else if (vlen == 4 && (memcmp(vname, "CURX", 4) == 0 ||
+                                 memcmp(vname, "CURY", 4) == 0)) {
+            /* Undo rip_tw_putchar's device cell stride relative to the
+             * scaled window origin, not the graphics drawing position. */
+            static const uint8_t widths[] = {8, 7, 8, 7, 16};
+            unsigned font = s->tw_font_size;
+            int w = s->tw_cells && font < sizeof(widths) ? widths[font] : 8;
+            int h = s->tw_cells && font < 2 ? 9 : 16;
+            int x = (s->tw_cur_x - s->tw_x0) / w;
+            int y = (s->tw_cur_y - (s->tw_y0 * 8) / 7) / h;
+            int cell = vname[3] == 'X' ? x : y;
+            vval_len = snprintf(val, sizeof(val), "%d", s->tw_hidden || cell < 0 ? 0 : cell);
+        } else if ((vlen == 4 && memcmp(vname, "TWIN", 4) == 0) ||
+                   (vlen == 6 && memcmp(vname, "CURSOR", 6) == 0)) {
+            bool visible = !s->tw_hidden && (vlen == 4 || !s->tw_cursor_off);
+            vval_len = snprintf(val, sizeof(val), "%s", visible ? "YES" : "NO");
+        } else if ((vlen == 4 && memcmp(vname, "COFF", 4) == 0) ||
+                   (vlen == 3 && memcmp(vname, "CON", 3) == 0)) {
+            /* Cursor visibility is logical state, not a hardware overlay. */
+            s->tw_cursor_off = vlen == 4;
+            vval_len = 0;
+        } else if (vlen == 10 && memcmp(vname, "TWERASEEOL", 10) == 0) {
+            rip_tw_erase_eol(s);
+            vval_len = 0;
+        } else if (vlen == 3 && memcmp(vname, "DTW", 3) == 0) {
+            /* Same hide semantics and slot protection as |w0000000000. */
+            unsigned slot = s->rip2_state.cur_text_window_slot;
+            if (slot < 64 && !(s->rip2_state.protected_text_window & (UINT64_C(1) << slot))) {
+                s->tw_hidden = true;
+                s->tw_active = false;
+            }
             vval_len = 0;
 
         } else if (vlen == 5 && memcmp(vname, "RESET", 5) == 0) {
@@ -513,7 +572,7 @@ int rip_expand_variables(rip_state_t *s,
         /* $ABORT$ — abort the current RIPscrip scene (reset state).
          * DLL: sets abort flag; parser discards remaining stream bytes.
          * RIPlib:reset the FSM to IDLE so the next !| starts fresh. */
-        } else if (vlen == 5 && memcmp(vname, "ABORT", 5) == 0) {
+        } else if (vlen == 5 && memcmp(raw_name, "ABORT", 5) == 0) {
             s->state = RIP_ST_IDLE;
             /* Inlined former clear_levels() — kept here so the
              * variable engine has no link-time dependency on a
@@ -526,37 +585,37 @@ int rip_expand_variables(rip_state_t *s,
             vval_len = 0;
 
         /* §A2G (v3.2): Layout / introspection variables ----------------- */
-        } else if (vlen == 2 && memcmp(vname, "CX", 2) == 0) {
+        } else if (vlen == 2 && memcmp(raw_name, "CX", 2) == 0) {
             vval_len = snprintf(val, sizeof(val), "%d", s->draw_x);
             if (vval_len < 0) vval_len = 0;
-        } else if (vlen == 2 && memcmp(vname, "CY", 2) == 0) {
+        } else if (vlen == 2 && memcmp(raw_name, "CY", 2) == 0) {
             vval_len = snprintf(val, sizeof(val), "%d", s->draw_y);
             if (vval_len < 0) vval_len = 0;
-        } else if (vlen == 3 && memcmp(vname, "VPW", 3) == 0) {
+        } else if (vlen == 3 && memcmp(raw_name, "VPW", 3) == 0) {
             vval_len = snprintf(val, sizeof(val), "%d",
                                 (int)(s->vp_x1 - s->vp_x0 + 1));
             if (vval_len < 0) vval_len = 0;
-        } else if (vlen == 3 && memcmp(vname, "VPH", 3) == 0) {
+        } else if (vlen == 3 && memcmp(raw_name, "VPH", 3) == 0) {
             vval_len = snprintf(val, sizeof(val), "%d",
                                 (int)(s->vp_y1 - s->vp_y0 + 1));
             if (vval_len < 0) vval_len = 0;
-        } else if (vlen == 4 && memcmp(vname, "VPCX", 4) == 0) {
+        } else if (vlen == 4 && memcmp(raw_name, "VPCX", 4) == 0) {
             vval_len = snprintf(val, sizeof(val), "%d",
                                 (int)((s->vp_x0 + s->vp_x1) / 2));
             if (vval_len < 0) vval_len = 0;
-        } else if (vlen == 4 && memcmp(vname, "VPCY", 4) == 0) {
+        } else if (vlen == 4 && memcmp(raw_name, "VPCY", 4) == 0) {
             vval_len = snprintf(val, sizeof(val), "%d",
                                 (int)((s->vp_y0 + s->vp_y1) / 2));
             if (vval_len < 0) vval_len = 0;
-        } else if (vlen == 4 && memcmp(vname, "CCOL", 4) == 0) {
+        } else if (vlen == 4 && memcmp(raw_name, "CCOL", 4) == 0) {
             vval_len = snprintf(val, sizeof(val), "%d",
                                 (int)(s->draw_color & 0x0F));
             if (vval_len < 0) vval_len = 0;
-        } else if (vlen == 5 && memcmp(vname, "CFCOL", 5) == 0) {
+        } else if (vlen == 5 && memcmp(raw_name, "CFCOL", 5) == 0) {
             vval_len = snprintf(val, sizeof(val), "%d",
                                 (int)(s->fill_color & 0x0F));
             if (vval_len < 0) vval_len = 0;
-        } else if (vlen == 5 && memcmp(vname, "CBCOL", 5) == 0) {
+        } else if (vlen == 5 && memcmp(raw_name, "CBCOL", 5) == 0) {
             vval_len = snprintf(val, sizeof(val), "%d",
                                 (int)(s->back_color & 0x0F));
             if (vval_len < 0) vval_len = 0;
@@ -579,7 +638,8 @@ int rip_expand_variables(rip_state_t *s,
                 vval_len = snprintf(val, sizeof(val), "%02d", tm->tm_hour);
                 if (vval_len < 0) vval_len = 0;
             }
-        } else if (vlen == 4 && memcmp(vname, "HOUR", 4) == 0) {
+        } else if (vlen == 4 && (memcmp(vname, "HOUR", 4) == 0 ||
+                                 memcmp(vname, "AMPM", 4) == 0)) {
             int h24;
             if (s->host_time[0] >= '0' && s->host_time[0] <= '9' &&
                 s->host_time[1] >= '0' && s->host_time[1] <= '9') {
@@ -589,7 +649,9 @@ int rip_expand_variables(rip_state_t *s,
                 struct tm *tm = localtime(&now);
                 h24 = tm->tm_hour;
             }
-            {   /* 00->12, 13..23 -> 1..11; 01..12 unchanged */
+            if (vname[0] == 'A') {
+                vval_len = snprintf(val, sizeof(val), "%s", h24 < 12 ? "AM" : "PM");
+            } else {   /* 00->12, 13..23 -> 1..11; 01..12 unchanged */
                 int h12 = h24 % 12;
                 if (h12 == 0) h12 = 12;
                 vval_len = snprintf(val, sizeof(val), "%02d", h12);
@@ -629,7 +691,8 @@ int rip_expand_variables(rip_state_t *s,
             }
             vval_len = snprintf(val, sizeof(val), "%d", wd);
             if (vval_len < 0) vval_len = 0;
-        } else if (vlen == 3 && memcmp(vname, "DOW", 3) == 0) {
+        } else if ((vlen == 3 && memcmp(vname, "DOW", 3) == 0) ||
+                   (vlen == 4 && memcmp(vname, "ADOW", 4) == 0)) {
             static const char *const k_days[7] = {
                 "Sunday", "Monday", "Tuesday", "Wednesday",
                 "Thursday", "Friday", "Saturday"
@@ -646,9 +709,26 @@ int rip_expand_variables(rip_state_t *s,
             }
             {   /* dow is Monday=0; k_days is indexed Sunday=0 */
                 int idx = (dow + 1) % 7;
-                vval_len = snprintf(val, sizeof(val), "%s", k_days[idx]);
+                vval_len = snprintf(val, sizeof(val), "%.*s", vlen == 4 ? 3 : 9, k_days[idx]);
                 if (vval_len < 0) vval_len = 0;
             }
+        } else if (vlen == 3 && (memcmp(vname, "DOY", 3) == 0 ||
+                                 memcmp(vname, "WOY", 3) == 0)) {
+            int year, month, day, doy, sunday0;
+            if (rip_parse_host_date(s->host_date, &year, &month, &day)) {
+                doy = rip_day_of_year(year, month, day);
+                sunday0 = (rip_weekday_monday0(year, month, day) + 1) % 7;
+            } else {
+                time_t now = time(NULL);
+                struct tm *tm = localtime(&now);
+                doy = tm->tm_yday + 1;
+                sunday0 = tm->tm_wday;
+            }
+            /* Week 01 begins with the first Sunday (%U). */
+            if (vname[0] == 'D')
+                vval_len = snprintf(val, sizeof(val), "%03d", doy);
+            else
+                vval_len = snprintf(val, sizeof(val), "%02d", (doy + 6 - sunday0) / 7);
         /* The driver has no "DOM" string at all; the day-of-month variable
          * is $DAY$.  Renamed 2026-08-12 (X2). */
         } else if (vlen == 3 && memcmp(vname, "DAY", 3) == 0) {
@@ -720,7 +800,7 @@ int rip_expand_variables(rip_state_t *s,
             bool matched = false;
             for (size_t ci = 0; ci < sizeof(color_names)/sizeof(color_names[0]); ci++) {
                 if (color_names[ci].len == (uint8_t)vlen &&
-                    memcmp(vname, color_names[ci].name, (size_t)vlen) == 0) {
+                    memcmp(raw_name, color_names[ci].name, (size_t)vlen) == 0) {
                     /* MegaNum encoding: index 0-15 → "00".."0F" */
                     val[0] = '0';
                     val[1] = (color_names[ci].idx < 10)
@@ -733,7 +813,7 @@ int rip_expand_variables(rip_state_t *s,
             }
             if (!matched) {
                 /* Not a color name — fall through to user-var lookup */
-                int uidx = rip_user_var_find(s, vname, vlen);
+                int uidx = rip_user_var_find(s, raw_name, vlen);
                 if (uidx >= 0) {
                     vval_len = (int)rip_strnlen(s->user_var_values[uidx],
                                                 sizeof(s->user_var_values[uidx]));
@@ -744,7 +824,7 @@ int rip_expand_variables(rip_state_t *s,
             }
 
         } else {
-            int uidx = rip_user_var_find(s, vname, vlen);
+            int uidx = rip_user_var_find(s, raw_name, vlen);
             if (uidx >= 0) {
                 vval_len = (int)rip_strnlen(s->user_var_values[uidx],
                                             sizeof(s->user_var_values[uidx]));

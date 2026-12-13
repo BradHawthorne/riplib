@@ -40,21 +40,46 @@ add_test(NAME compat_tests COMMAND test_compat)
 # so a plain checkout stays green.
 set(RIPLIB_CORPUS_DIR "" CACHE PATH
     "Directory of real .RIP scenes to replay in corpus_tests (optional)")
+option(RIPLIB_CORPUS_ALL_STREAMS
+    "Include RIPtel helper streams and require !|, SOH| or STX| at file start" OFF)
 
 set(_corpus_scenes "")
+set(_makeport_path "")
 if(RIPLIB_CORPUS_DIR)
-    file(GLOB_RECURSE _corpus_files
-         "${RIPLIB_CORPUS_DIR}/*.RIP" "${RIPLIB_CORPUS_DIR}/*.rip")
+    if(RIPLIB_CORPUS_ALL_STREAMS)
+        # Match scripts/corpus-scan.py --all-streams. A helper extension
+        # alone (particularly .DEF) is insufficient to identify RIP data.
+        file(GLOB_RECURSE _candidates "${RIPLIB_CORPUS_DIR}/*.*")
+        set(_corpus_files "")
+        foreach(_f IN LISTS _candidates)
+            string(TOUPPER "${_f}" _upper)
+            if(_upper MATCHES "[.](RIP|FN|DEF|RET|MSE|ENT|EXT|MNU|COL)$")
+                file(READ "${_f}" _prefix LIMIT 2 HEX)
+                if(_prefix MATCHES "^(21|01|02)7[cC]$")
+                    list(APPEND _corpus_files "${_f}")
+                endif()
+            endif()
+        endforeach()
+    else()
+        file(GLOB_RECURSE _corpus_files
+             "${RIPLIB_CORPUS_DIR}/*.RIP" "${RIPLIB_CORPUS_DIR}/*.rip")
+    endif()
     # Case-insensitive filesystems match both globs for one file.
     list(REMOVE_DUPLICATES _corpus_files)
     foreach(_f IN LISTS _corpus_files)
         string(APPEND _corpus_scenes "    \"${_f}\",\n")
+        if(_f MATCHES "/MAKEPORT[.]FN$")
+            file(SHA256 "${_f}" _hash)
+            if(_hash STREQUAL "a599764bd5cc0d15726914acf5d134313c85571f6bd58700a399a5fbc0392ca0")
+                set(_makeport_path "${_f}")
+            endif()
+        endif()
     endforeach()
     list(LENGTH _corpus_files _corpus_count)
     message(STATUS "Corpus replay: ${_corpus_count} scene(s) from ${RIPLIB_CORPUS_DIR}")
 endif()
 file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/corpus_path.h"
-"#pragma once\nstatic const char *const riplib_corpus_scenes[] = {\n${_corpus_scenes}    0\n};\n")
+"#pragma once\nstatic const char *const riplib_makeport_path = \"${_makeport_path}\";\nstatic const char *const riplib_corpus_scenes[] = {\n${_corpus_scenes}    0\n};\n")
 
 add_executable(test_corpus test_corpus.c)
 target_link_libraries(test_corpus PRIVATE riplib)

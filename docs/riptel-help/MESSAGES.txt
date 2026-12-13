@@ -1,0 +1,869 @@
+MESSAGES.HLP   /   RIPtel 3.1
+Copyright © 1996–97 TeleGrafix Communications, Inc. All rights reserved.
+Zero-based index and file offset. Ranges share the same text. ␁ represents byte 01.
+SHA-256   57a2c940d0c0b1d8944e5f6a4f1adaa9daf5b10b2e9c563a831ab00fbff600ae
+
+Terminal messages  000–019
+──────────────────────────
+
+[0   0x0330]
+File I/O Error
+
+[1   0x033F]
+Bookmark Error
+
+[2   0x034E]
+Open Log File
+
+[3   0x035C]
+Close Log File
+
+[4   0x036B]
+Operation Complete
+
+[5   0x037E]
+Please Choose a RIPscrip File to Load
+
+[6   0x03A4]
+Please Choose an Image File to Load
+
+[7   0x03C8]
+Please Choose an Audio File to Play
+
+[8   0x03EC]
+Choose a File to Store Captured Text
+
+[9   0x0411]
+Shutdown RIPtel
+
+[10   0x0421]
+Message
+
+[11   0x0429]
+RIPtel Setup
+
+[12   0x0436]
+Insufficient Memory
+
+[13   0x044A]
+Memory Error
+
+[14   0x0457]
+Palette Error
+
+[15   0x0465]
+Invalid Image File Format
+
+[16   0x047F]
+RIPtel Error
+
+[17   0x048C]
+Bookmark Error
+
+[18   0x049B]
+Remove Bookmark Entries
+
+[19   0x04B3]
+Connection Error
+
+
+Terminal messages  020–039
+──────────────────────────
+
+[20   0x04C4]
+Printer Error
+
+[21   0x04D2]
+RIPtel Screen Capture
+
+[22   0x04E8]
+RIPtel Printer Capture Log
+
+[23   0x0503]
+Couldn't seek to bookmark header
+
+[24   0x0524]
+Cannot update Bookmark header
+
+[25   0x0542]
+Couldn't seek to bookmark record %d
+
+[26   0x0566]
+Unable to create bookmark record %d
+
+[27   0x058A]
+Unable to create bookmark file %s
+
+[28   0x05AC]
+Couldn't write directory header to file %s
+
+[29   0x05D7]
+Couldn't read in header from directory file %s
+
+[30   0x0606]
+File %s is not a valid ␁PRODNAME␁ directory file
+
+[31   0x0637]
+Bookmark file has too many entries in it
+
+[32   0x0660]
+Directory file %s appears to be corrupted (%hd entries)
+
+[33   0x0698]
+Unable to read bookmark record %d
+
+[34   0x06BA]
+Unable to write bookmark record %d
+
+[35   0x06DD]
+Insufficient disk space to add entry %d
+
+[36   0x0705]
+You must select at least one bookmark entry to edit
+
+[37   0x0739]
+Cannot continue editing selected entries
+
+[38   0x0762]
+Couldn't create bookmark dialog
+
+[39   0x0782]
+Error writing to log file "%s" - log closed
+
+
+Terminal messages  040–059
+──────────────────────────
+
+[40   0x07AE]
+Can Not Open Log File "%s"
+
+[41   0x07C9]
+Can't allocate default palette
+
+[42   0x07E8]
+Can't lock palette entries
+
+[43   0x0803]
+Can't Create Default Palette
+
+[44   0x0820]
+File "%s" is not a valid BMP or JPEG image file!
+
+[45   0x0851]
+Unable to create main window
+
+[46   0x086E]
+Can't open bookmark file
+
+[47   0x0887]
+Can't load menu system
+
+[48   0x089E]
+Can't load keystroke shortcut table
+
+[49   0x08C2]
+Can't load pop-up menu resource
+
+[50   0x08E2]
+Can't obtain a DC pointer
+
+[51   0x08FC]
+Can't create memory DC
+
+[52   0x0913]
+Error loading bitmap
+
+[53   0x0928]
+Can't add a new entry to the bookmark file - it's full!
+
+[54   0x0960]
+You must select an entry first
+
+[55   0x097F]
+You must select two entries before choosing Swap!
+
+[56   0x09B1]
+Please select only one entry
+
+[57   0x09CE]
+You must choose an entry to dial first
+
+[58   0x09F5]
+Invalid port number.  Please enter values from 1-65535
+
+[59   0x0A2C]
+You must specify an Internet address or an I.P. address for this system.
+
+
+Terminal messages  060–079
+──────────────────────────
+
+[60   0x0A75]
+You must specify a name for this system.
+
+[61   0x0A9E]
+Error: No error -- everything's A-OK!
+
+[62   0x0AC4]
+Error: No DIB specified.
+
+[63   0x0ADD]
+Error: Couldn't get printer's DC.
+
+[64   0x0AFF]
+Error: NEXTBAND not supported by printer.
+
+[65   0x0B29]
+Error: Error on BANDINFO escape.
+
+[66   0x0B4A]
+Error: Error in call to SetDIBitsToDevice().
+
+[67   0x0B77]
+Error: Error in call to StretchDIBits().
+
+[68   0x0BA0]
+Error: Error in STARTDOC escape.
+
+[69   0x0BC1]
+Error: Error in SETABORTPROC escape.
+
+[70   0x0BE6]
+Error: Error in StartPage().
+
+[71   0x0C03]
+Error: Error in NEWFRAME or EndPage().
+
+[72   0x0C2A]
+Error: Error in ENDDOC or EndDoc().
+
+[73   0x0C4E]
+Error: Error in NEXTBAND.
+
+[74   0x0C68]
+Error: Unknown printer error (0x%08lX)
+
+[75   0x0C8F]
+Unable to create bitmap for printing
+
+[76   0x0CB4]
+Can't select bitmap into DC
+
+[77   0x0CD0]
+Can't convert bitmap to DIB
+
+[78   0x0CEC]
+Couldn't initialize printer system
+
+[79   0x0D0F]
+Couldn't terminate printing
+
+
+Terminal messages  080–099
+──────────────────────────
+
+[80   0x0D2B]
+Unable to eject page from printer
+
+[81   0x0D4D]
+Unable to start new page on printer
+
+[82   0x0D71]
+Log file "%s" closed
+
+[83   0x0D86]
+Overwrite file %s or add to it?
+
+[84   0x0DA6]
+&Overwrite
+
+[85   0x0DB1]
+&Add to file
+
+[86   0x0DBE]
+Would you like to pause or close the log file?
+
+[87   0x0DED]
+Would you like to resume the log or close the file?
+
+[88   0x0E21]
+&Pause log
+
+[89   0x0E2C]
+&Resume log
+
+[90   0x0E38]
+&Close log
+
+[91   0x0E43]
+Enter filename to capture text to:
+
+[92   0x0E66]
+Are you sure you want to quit?
+
+[93   0x0E85]
+The "display mode" option will take affect the next time you start RIPtel
+
+[94   0x0ECF]
+Are you sure you want to delete this entry?
+
+[95   0x0EFB]
+Are you sure you want to delete these entries?
+
+[96   0x0F2A]
+Now disconnecting from remote system...
+
+[97   0x0F52]
+Now capturing data to the printer.
+
+[98   0x0F75]
+Printer capture is now turned off.
+
+[99   0x0F98]
+How many entries do you wish to add?
+
+
+Terminal messages  100–119
+──────────────────────────
+
+[100   0x0FBD]
+Add entry to bookmarks?
+
+[101   0x0FD5]
+Add %d entries to bookmarks?
+
+[102   0x0FF2]
+Select a File to Upload
+
+[103   0x100A]
+Capture text to &file\tAlt-L
+
+[104   0x1027]
+&Close/pause log file\tAlt-L
+
+[105   0x1044]
+&Un-pause/close log file\tAlt-L
+
+[106   0x1064]
+Capture text to pri&nter\tAlt-P
+
+[107   0x1084]
+Close pri&nter capture\tAlt-P
+
+[108   0x10A2]
+Normal
+
+[109   0x10A9]
+Full screen
+
+[110   0x10B5]
+640x480
+
+[111   0x10BD]
+800x600
+
+[112   0x10C5]
+1024x768
+
+[113   0x10CE]
+ANSI
+
+[114   0x10D3]
+VT-102
+
+[115   0x10DA]
+backs up
+
+[116   0x10E3]
+erases characters
+
+[117   0x10F5]
+CR
+
+[118   0x10F8]
+CR & LF
+
+[119   0x1100]
+backspace code
+
+
+Terminal messages  120–139
+──────────────────────────
+
+[120   0x110F]
+delete code
+
+[121   0x111B]
+Warnings
+
+[122   0x1124]
+Basic errors
+
+[123   0x1131]
+Serious errors
+
+[124   0x1140]
+Critical errors
+
+[125   0x1150]
+No errors
+
+[126   0x115A]
+%s\t%s\t%s
+
+[127   0x1165]
+%s\t%s\t%s\tCalls=%ld\tLast=%02d/%02d/%02d
+
+[128   0x1190]
+%s\t%s\t%s\tCalls=%ld\tLast=  /  /
+
+[129   0x11B5]
+Manual connection
+
+[130   0x11C7]
+%3d%% done
+
+[131   0x11D2]
+80x43
+
+[132   0x11D8]
+91x43
+
+[133   0x11DE]
+80x25
+
+[134   0x11E4]
+91x25
+
+[135   0x11EA]
+40x25
+
+[136   0x11F0]
+
+Nearly any keystroke can be made to send text to a host system.
+Use the keystroke macro feature to define keystrokes that will
+transmit any piece of text that you wish to send.  Very useful
+for sending your login user-ID, password, or just about anything
+else that you find yourself typing over and over again.
+Choose "More Info" below for additional details.
+
+[137   0x135B]
+
+Any text that you see on the screen can be reviewed in the
+scrollback system.  The scrollback is a powerful feature for
+looking at information that has already scrolled off of the
+screen.  You can even save or print the information whenever
+you want.
+Choose "More Info" below for additional details.
+
+[138   0x148C]
+
+You can change how large the RIPtel window will be.  Simply
+go into Setup and change the Screen Mode option.  You can
+make RIPtel "full-screen", or even smaller than the entire
+screen.  This is useful for certain online systems that
+need the RIPtel window set to a particular size (e.g.,
+the game called Talismans).
+Choose "More Info" below for additional details.
+
+[139   0x15FC]
+
+You can control the placement of downloaded files easily.
+Normally, RIPtel places these files in the FILES\
+directory.  To change this location, go into Setup and
+enter a new directory where the files should be placed.
+Don't worry about creating the directory - RIPtel will
+automatically create it for you.
+Choose "More Info" below for additional details.
+
+
+Terminal messages  140–159
+──────────────────────────
+
+[140   0x1763]
+
+You can control the default location where files that
+you send to a host system are found.  Normally, RIPtel
+looks for these files in the FILES\ directory.  To
+change this location, go into Setup and enter a new
+directory where the files should be retrieved.  Don't
+worry about creating the directory - RIPtel will
+automatically create it for you.
+Choose "More Info" below for additional details.
+
+[141   0x18F6]
+
+You can view any RIPscrip graphics file directly from
+within RIPtel (without being online).  Choose the
+Open option from the file menu, then the RIPscrip
+image option.  You can then select which RIP file
+to display.  This is useful for tutorial scenes,
+demos, or just looking at a cool RIP file.
+Choose "More Info" below for additional details.
+
+[142   0x1A52]
+
+You can view any JPEG or BMP image directly from
+RIPtel without being online.  Simply choose the
+Open option from the file menu, and choose image
+file.  You can then select which image file to
+display.  Great way of viewing those files you
+download.
+Choose "More Info" below for additional details.
+
+[143   0x1B80]
+
+You can play any WAV audio file available on your
+computer's hard disk at anytime from within RIPtel.
+Simply choose the Open option from the File menu,
+then choose audio file.  You can then select which
+WAV file you want to play and RIPtel will play it
+back on your speakers automatically.  This is a
+useful way to play those sounds that you download,
+or simply start up a song that you might have
+digitized in a WAV file.
+Choose "More Info" below for additional details.
+
+[144   0x1D5B]
+
+Not only do you have the normal pulldown menu at
+your constant disposal, but there's also a Speed
+Menu available when you click the right mouse
+button.  Doing so will display a popup menu with
+all of the available options from the normal RIPtel
+menu system.  There are even a couple of shortcut
+menu options in the Speed Menu to make things a
+little faster for you.
+Choose "More Info" below for additional details.
+
+[145   0x1EFD]
+
+You can make RIPtel automatically connect to a
+particular telnet host system immediately when you
+start the software.  All you need to do is alter
+the definition of your RIPtel icon (or create a
+new one).  For Windows 3.1, this uses the properties
+of the RIPtel icon.  Under Windows 95, you just
+right click on the icon, choose properties and
+modify the shortcut.
+Choose "More Info" below for additional details.
+
+[146   0x209D]
+
+You can use RIPtel as your telnet application from
+within Netscape Navigator (all versions).  Simply
+go into General Settings in Netscape and enter the
+full path location in the Telnet option to the
+RIPtel software.  Anytime a hyperlink on a web
+page would take you to a telnet site, RIPtel will
+be launched automatically.
+Choose "More Info" below for additional details.
+
+[147   0x2214]
+
+You can use RIPtel as your telnet application from
+within Microsoft Internet Explorer.  When you have
+it installed in Explorer, anytime a hyperlink on a
+web page would take you to a telnet site, RIPtel
+will be launched automatically.
+Choose "More Info" below for additional details.
+
+[148   0x2334]
+
+The bookmark viewer has a number of different
+display modes which will show different
+information about the host systems in the
+bookmark list.  Want to see notes and address
+information, or how frequently you connect to
+a particular systems?  The information's all
+there at your fingertips.  Just choose the
+View option from the bookmark screen to change
+the display mode.
+Choose "More Info" below for additional details.
+
+[149   0x24E3]
+
+RIPtel lets you sort the information in your
+bookmark list in many different ways.  This is a
+great way of keeping your bookmarks organized
+in your favorite way.  Just choose the Sort
+option from the bookmark screen for a list of
+possible sorting methods.
+Choose "More Info" below for additional details.
+
+[150   0x2618]
+
+Any text information that you receive from a host
+system can be automatically stored in a text file
+for later review.  This is called capturing to
+a text file.  Just turn on the capture log file
+option from the File menu and you're in business.
+You can even temporarily pause the capture
+process so that sensitive information isn't stored
+in the file when you don't want it.
+Choose "More Info" below for additional details.
+
+[151   0x27C3]
+
+Any text information that you receive from a host
+system can be automatically printed as it comes
+in.  This is called capturing to your printer.
+Just choose the capture to printer option from the
+File menu and all subsequently received text will
+be printed for you.  This is a great way of
+getting a printed copy of your online session.
+Choose "More Info" below for additional details.
+
+[152   0x2949]
+
+Any graphics that you see on your screen can be
+printed to your printer at anytime.  Just choose
+the print option from the File menu and anything
+that you see on your RIPtel screen will be
+printed automatically.  This is great for printing
+coupons, photos, menus or just about any other
+information that you see on the screen.
+Choose "More Info" below for additional details.
+
+[153   0x2AC4]
+
+For you advanced users, you can control where
+RIPtel looks for RIPscrip resource files.  Normally,
+it always looks for files in the RIPTEL\ICONS
+directory.  You can add a "search path" so that
+RIPtel will automatically search one or more
+additional directory locations for resources.  This
+is very useful for online games that require a CD
+for resources, where you need to tell RIPtel to
+look for resources on your CD instead of your local
+hard disk.
+Choose "More Info" below for additional details.
+
+[154   0x2CBC]
+
+You can paste text information from any other
+application directly into RIPtel, which will then
+transmit that information to the host system.  You
+can even copy information from your scrollback
+buffer directly to the clipboard for later pasting
+into the RIPtel window, or into other applications.
+Choose "More Info" below for additional details.
+
+[155   0x2E19]
+
+Anytime you are online, you can transmit your
+user-ID defined in the bookmark system.  Just hit
+ALT-F1 and your user-ID will be sent to the host
+system immediately followed by a carriage return.
+This is great for not having to type your user-ID
+over and over again.
+Choose "More Info" below for additional details.
+
+[156   0x2F5C]
+
+Anytime you are online, you can transmit your
+password defined in the bookmark system.  Just hit
+ALT-F2 and your password will be sent to the host
+system immediately followed by a carriage return.
+This is great for not having to type your password
+over and over again.  Note, your password is hidden
+from view in RIPtel, so nobody looking over your
+shoulder can get your secret password.
+Choose "More Info" below for additional details.
+
+[157   0x311B]
+
+You can define keystroke macros that are automatically
+loaded everytime you call a particular system.  This
+lets you setup macros for one system, that are totally
+different from those you use on other systems.  If
+you use macros for a game on a particular system, it
+doesn't make any sense to have those macros defined
+when you call other systems.  Just make it an auto-loading
+macro file in your bookmark editor and the problem is
+solved.  You don't even have to load the macros - RIPtel
+will do this for you automatically.
+Choose "More Info" below for additional details.
+
+[158   0x335E]
+
+As you stay online for a while, you will accumulate a
+lot of information in your scrollback buffer.  Use the
+Find option to locate important information in the
+scrollback quickly and easily.  A user-friendly search
+system exists to find any information you need.
+Choose "More Info" below for additional details.
+
+[159   0x3499]
+
+Want to execute a keystroke macro only when a particular
+piece of text is received by RIPtel?  Just define a search
+macro in the keystroke macro systems.  You can define up
+to eight search macros in any macro file.  Very useful for
+setting up auto-login macros that log you into a system
+automatically.  Also great for game playing and many other
+applications.  You even have the ability to have RIPtel
+prompt you if you want to transmit the macro!
+Choose "More Info" below for additional details.
+
+
+Terminal messages  160–177
+──────────────────────────
+
+[160   0x368E]
+
+In any macro, you can insert a code that will display a
+popup list of options to you.  You can then choose from
+the list of choices, and the desired information is
+inserted into your macro.  Now you can have one macro
+that does many different things!
+Choose "More Info" below for additional details.
+
+[161   0x37BD]
+
+RIPtel has a wealth of macro codes in the macro
+command language for inserting different pieces of
+information into your macro.  Want to insert the current
+date into a macro?  How about the current time?  You
+can even define your own data variables that store
+information of your own choosing!  You can then
+reference these data text variables at any time in your
+macros.  Try putting your address information into
+text variables, then make macros that insert these
+variables.  This is a great way to signup on new
+systems without having to enter your address information
+over and over again at the keyboard.
+Choose "More Info" below for additional details.
+
+[162   0x3A52]
+
+RIPtel has an advanced system that you can use to
+test or prototype macro commands without having to
+constantly re-define macros.  Just choose the Command
+option from the File menu and enter your macro command.
+RIPtel will automatically process the macro for you.
+Testing your macros this way is much faster than having
+to always edit your macros, save them and test them
+individually.  Also useful for the advanced RIPscrip
+designer for testing RIPscrip host commands.
+Choose "More Info" below for additional details.
+
+[163   0x3C5C]
+
+At the touch of a key, you can be at a MS-DOS prompt to
+perform any kind of DOS operation?  Just hit ALT-J like
+you would in any other terminal program for DOS to get
+a DOS shell.
+
+[164   0x3D12]
+
+You can transmit the User-ID or password defined in your
+bookmark entries at the touch of a key.  You can
+transmit your User-ID to the host system by typing
+ALT-F1.  To send your password, type ALT-F2.  Be careful
+when you send your password that you aren't in a public
+place on the online system, or others might see your
+password.
+
+[165   0x3E62]
+
+You can access the Windows File Manager just by choosing
+the File Manager option from the Tools menu.
+
+[166   0x3ECA]
+
+You can access Windows Notepad to quickly create or edit
+text files just by choosing the Windows Notepad option
+from the Tools menu.
+
+[167   0x3F52]
+
+You can access Windows Write or WordPad to quickly create
+or edit documents just by choosing the Windows Write
+option from the Tools menu.
+
+[168   0x3FE1]
+
+If you have RIPtel configured for your Web Browser, you
+can jump to any Web URL just by hitting ALT-W.
+
+[169   0x404A]
+
+Remember, you are using an unregistered version of
+RIPtel.  You may continue to use this software
+freely for up to 60 days from the first time you
+install it.  After that, if you do not register,
+some of the features will disable themselves until
+the software is registered.
+See our Web site at www.telegrafix.com for current
+RIPtel pricing information.
+
+[170   0x41AF]
+
+Remember, you are using an unregistered version of
+RIPtel.  You may continue to use this software
+freely for up to 60 days from the first time you
+install it.  After that, if you do not register,
+some of the features will disable themselves until
+the software is registered.
+See our Web site at www.telegrafix.com for current
+RIPtel pricing information.
+
+[171   0x4314]
+
+Remember, you are using an unregistered version of
+RIPtel.  You may continue to use this software
+freely for up to 60 days from the first time you
+install it.  After that, if you do not register,
+some of the features will disable themselves until
+the software is registered.
+See our Web site at www.telegrafix.com for current
+RIPtel pricing information.
+
+[172   0x4479]
+
+Remember, you are using an unregistered version of
+RIPtel.  You may continue to use this software
+freely for up to 60 days from the first time you
+install it.  After that, if you do not register,
+some of the features will disable themselves until
+the software is registered.
+See our Web site at www.telegrafix.com for current
+RIPtel pricing information.
+
+[173   0x45DE]
+
+Remember, you are using an unregistered version of
+RIPtel.  You may continue to use this software
+freely for up to 60 days from the first time you
+install it.  After that, if you do not register,
+some of the features will disable themselves until
+the software is registered.
+See our Web site at www.telegrafix.com for current
+RIPtel pricing information.
+
+[174   0x4743]
+
+Using RIPtel in a corporation or business?  Call
+TeleGrafix for site licensing information.
+
+[175   0x47A1]
+
+Interested in having RIPtel connect only to your
+service?  Call TeleGrafix for custom RIPtel
+information.
+
+[176   0x480D]
+
+Want to have your online service listed in the
+standard RIPtel bookmark listings?  Call
+TeleGrafix for current phone book listing
+prices.  Sorry, no "adult" or pornographic
+systems, please.
+
+[177   0x48D0]
+
+If you run an online service, you can make
+money with RIPtel!  Call TeleGrafix for
+information about the "TeleGrafix Associates
+Program."

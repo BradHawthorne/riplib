@@ -119,13 +119,12 @@ Sets the pixel compositing mode for all drawing operations.
      3=XOR and described AND and NOT as v3.1 extensions.  Both
      claims were wrong.
 
-     The ordering is established by disassembly of RIPSCRIP.DLL
-     3.0.7: the '|W' handler (RVA 0x02102C) stores the wire byte
-     unmodified, and the apply path passes it to a five-way
-     translation (RVA 0x00E6B3) that calls GDI SetROP2 with the
-     raster ops shown above.  The wire value IS the index, so there
-     is no internal-vs-wire distinction of the kind the previous
-     note asserted.  See docs/spec/12-dll-provenance.md §12.10.
+     RIPtel's RIPSCRIP.DLL (reported version 3.00.04) checks the
+     full two-digit mode at RVA 0x2104A in the |W handler (0x2102C).
+     Values above 4 leave the previous mode unchanged in both the
+     driver and RIPlib. Valid values index the five-way translation
+     at 0xE6B3 that calls GDI SetROP2 with the raster ops above.
+     See §12.10 and §12 D-48.
 
      AND and NOT are not RIPlib extensions.  Both have been
      documented modes since v2.00 Alpha 1, and the translation
@@ -208,22 +207,26 @@ The fill style is automatically set to USER_FILL (12).
 
      Parameter   Width   Range    Description
      ---------   -----   ------   -----------
-     off_draw    1       0-1      Reserved leading digit
+     off_draw    1       0-3      Selector, mask 2 scales driver width
      style       1       0-4      Predefined line style
      user_pat    4       0-65535  16-bit user dash pattern
-     thickness   2       1-10     Line thickness in pixels
+     thickness   2       0-1295   Encoded line width, see scaling below
 
-     Note: dispatch slot 14 types this as FOUR fields - mega1, mega1,
-     mega4, mega2 - not the three that the 1.54 spec's "style:2"
-     implies.  The total is eight characters either way, so the wire
-     bytes are identical and only the split differs; the four-field
-     reading is the one the driver and RIPlib both use.  RIPlib also
-     accepts short forms, reading progressively: of 116 '|=' commands
-     in the corpus 107 send eight characters, two send seven and seven
-     send four.
+     Slot 14 records four fields (mega1, mega1, mega4, mega2). The
+     driver and RIPlib reject off_draw above 3, style above 4, and
+     a zero user pattern for style 4 before changing line state
+     (RVAs 0x1CD3F–0x1CD92). See §12 D-48.
 
-     Note: thickness is Y-scaled (EGA 350→400) when used via
-     RIPscrip protocol. The DLL applies ripScaleCoordY(thick).
+     The driver scales width only when (off_draw & 2) is set
+     (0x1CE0F), with a minimum width of one. RIPlib always scales
+     a supplied thickness in Y for its 640×400 target and clamps
+     the result to 1–255.
+
+     Send all eight characters. RIPlib also accepts the short forms
+     found in shipped content. Of 116 records, 107 have eight
+     characters, two have seven and seven have four. RIPlib reads
+     off_draw and style at four characters, the complete pattern at
+     six and thickness at eight.
 
 Predefined line styles:
 
@@ -562,13 +565,14 @@ Draws a cubic Bezier curve through four control points.
      x1,y1       2,2     coords    Control point 1
      x2,y2       2,2     coords    Control point 2
      x3,y3       2,2     coords    End point (on curve)
-     steps       2       4-64      Subdivision steps (ignored*)
+     steps       2       0-1295    Encoded subdivision count
 
-     * v3.1: The steps parameter is accepted for compatibility but
-       ignored. RIPlib uses FPU parametric evaluation with adaptive
-       step count based on control polygon length (4-64 steps auto).
-       This produces smoother curves than fixed-step integer
-       subdivision used by the original DLL.
+     RIPlib accepts the two-digit field and computes its own count
+     from the control polygon length. The 4–64 range belongs to
+     this adaptive renderer. Seven of the 22 |Z records in the 35
+     sample scenes end in 2S (100 decimal). Four are in SEABYME1.RIP
+     and three in SEANITE.RIP. This rules out 64 as a wire ceiling.
+     The range above describes what two digits encode.
 
      All Y coordinates are EGA-scaled (scale_y).
 
@@ -736,8 +740,13 @@ Coordinates are in character cells, not pixels.
 
      Parameter   Width   Range     Description
      ---------   -----   -------   -----------
-     col         2       0-79      Column (0-based)
-     row         2       0-24      Row (0-based)
+     col         2       0..cols-1 Column relative to the text window
+     row         2       0..rows-1 Row relative to the text window
+
+In standard cell mode each axis clamps to the last complete cell.
+With |w0000090312, |g0201 gives ANSI position 2;3, and |g0A04
+gives 4;10. See §2.34 for grids and the opt-in mode. Legacy pixel
+windows delegate cursor and erase operations to the compositor.
 
 
 ---------------------------------------------------------------------
@@ -749,7 +758,8 @@ Coordinates are in character cells, not pixels.
      Arguments:    (none)
      Format:       !|H|
 
-Moves the drawing cursor to (0, 0).
+Homes the text cursor to the top-left cell of the current window.
+Graphics position is independent.
 
 
 ---------------------------------------------------------------------
@@ -761,7 +771,9 @@ Moves the drawing cursor to (0, 0).
      Arguments:    (none)
      Format:       !|e|
 
-Clears the text window to the background color.
+Clears the text window to the graphics background and homes the
+text cursor. The fill ignores the graphics viewport and pattern.
+A hidden window ignores |g, |H, |e and |>.
 
 
 ---------------------------------------------------------------------
@@ -787,7 +799,8 @@ and resets the drawing cursor to the viewport origin.
      Format:       !|>|
 
 Erases from the text cursor to the end of the current line
-in the text window, using the background color.
+in the text window, using the graphics background. The text cursor
+stays in place. A pending wrap beyond the last column erases nothing.
 
 
 ---------------------------------------------------------------------
@@ -854,8 +867,10 @@ In cell mode a new definition enables wrap for any nonzero flags
 (0x82FB). A matching definition updates wrap from bit 0 and records
 bits 1 and 2 independently (0x20BD6). RIPlib exposes effective flags in
 `tw_flags`. Visual effects for the two upper bits remain unverified.
-The legacy pixel mode always derives wrap from bit 0. See
-12-dll-provenance.md for the driver identity.
+The legacy pixel mode always derives wrap from bit 0. The shipping
+driver's mode query at 0x3DC6E always returns zero, leaving the
+alternate 80×30 grid dormant. See §11.5 DEAD.9 for the grid comparison
+and 12-dll-provenance.md for the driver identity.
 
      Parameter    Width   Range     Description
      ---------    -----   -------   -----------

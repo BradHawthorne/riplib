@@ -282,16 +282,19 @@ than giving them a test that asserts its own fixture.
           key, the click payload and refusal of empty commands and
           oversized keys without consuming field slots.
 
-     '|1T'  -- The driver's two one-digit fields occupy the same
-          space as the reference's two-digit reserved field. RIPlib
-          ignores both. The twelve corpus examples establish the
-          ten-character prefix but cannot distinguish the split.
+     '|1T'  -- Slot 105 records column:1 article:1. The checks at
+          0xA56D and 0xA589 each require an index below 36. NEWS.RIP
+          follows |1A010000 with |1T tails 01, 11, 21 and 31 for four
+          columns of article 1. RIPlib stores the two indices in
+          text_block.column and text_block.article. Parser tests check
+          both values and reject 36 in either position. See §3.7.
 
-     '|1w'  -- INERT, more so.  Driver 1+3, reference 4, same total,
-          and RIPlib's handler body is a bare 'break'.  The command is
-          consumed and nothing is done with it, exactly as the record's
-          width requires.  There is no observable to assert.  No corpus
-          scene sends '|1w' either.
+     '|1w'  -- Slot 109 records mode:1 res:3 followed by the filename.
+          RIPlib forwards the name through the TX FIFO and represents
+          $OFF$ with an empty name. The tests exercise playback and
+          stop. These outputs establish the four-character prefix,
+          but RIPlib does not act on mode separately. No shipped
+          scene sends this command. See §3.21 and §14.5.
 
      '|1I'  -- PARTLY TESTED.  Both readings total nine and both put
           the filename at offset 9, so the filename cannot distinguish

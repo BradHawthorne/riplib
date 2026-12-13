@@ -44,11 +44,17 @@ uint16_t palette_read_rgb565(uint8_t i) { return palette[i]; }
  * measurement -- the same blind spot that hid the '|1U' and '|1M' interaction
  * defects until mouse regions were counted (D-24).  A scene that stops
  * answering a query, or starts answering one it should not, moves this. */
+static const char makeport_reply[] =
+    "    Save RIPscrip environment settings"
+    "$SENV(POP$      Restore RIPscrip environment settings";
+static char tx_capture[sizeof(makeport_reply)];
 static long tx_bytes;
 void riplib_host_tx(const char *buf, int len) {
-    (void)buf;
-    if (len > 0)
-        tx_bytes += len;
+    if (len <= 0) return;
+    if (tx_bytes < (long)sizeof(tx_capture) &&
+        (size_t)len <= sizeof(tx_capture) - (size_t)tx_bytes)
+        memcpy(tx_capture + tx_bytes, buf, (size_t)len);
+    tx_bytes += len;
 }
 
 #define TEST(name) do { tests_run++; printf("  %-46s ", name); } while (0)
@@ -219,19 +225,17 @@ static int replay(const char *path, const char **why,
         *why = "drawing escaped the framebuffer";
         return 0;
     }
-    /* Passively rendering a scene must not send anything to the host.
-     *
-     * This is an assertion, not a statistic.  RIPlib's security posture is
-     * that untrusted content cannot make the terminal act on its own -- it
-     * never launches a URL, never touches the filesystem, and must not open
-     * its mouth to the BBS either.  Host traffic is a RESPONSE: to a click,
-     * to a query the host itself initiated, to a file the host asked about.
-     * None of that happens during replay, so anything here means a command
-     * started talking unbidden.
-     *
-     * All 35 shipped scenes emit zero bytes today.  The 95 '|#' commands in
-     * the corpus are RIP_NO_MORE, a scene terminator, not a query. */
-    if (tx_bytes != 0) {
+    /* All 35 shipped .RIP files and 80 helpers are silent. The remaining
+     * helper issues two explicit mode-zero queries with trailing prose.
+     * Compare the full live RIPtel reply only for the pinned helper. */
+    if (strcmp(path, riplib_makeport_path) == 0) {
+        if (tx_bytes != (long)sizeof(makeport_reply)-1 ||
+            memcmp(tx_capture, makeport_reply, sizeof(makeport_reply)-1) != 0) {
+            free(data);
+            *why = "unexpected MAKEPORT query response";
+            return 0;
+        }
+    } else if (tx_bytes != 0) {
         free(data);
         *why = "scene sent data to the host during passive replay";
         return 0;
@@ -277,7 +281,9 @@ int main(void) {
              * pixels catch a scene reduced to its background, and the
              * colour count catches one reduced to a single flat fill. */
             tests_passed++;
-            if (painted == 0 && requests == 0 && regions == 0 && tx == 0)
+            if (tx)
+                printf("PASS  %7ld fg  %ld query response bytes verified\n", painted, tx);
+            else if (painted == 0 && requests == 0 && regions == 0)
                 printf("PASS        0 fg  (background only, nothing asked for)\n");
             else if (painted == 0)
                 printf("PASS        0 fg  (%d asset request(s), %d region(s))\n",

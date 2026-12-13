@@ -463,7 +463,6 @@ Sets font rendering attributes for subsequent text commands.
      Parameter   Width   Range     Description
      ---------   -----   -------   -----------
      attrib      2       0-15      Attribute bitmask
-     reserved    2       0         Reserved
 
 Attribute bits:
 
@@ -474,8 +473,8 @@ Attribute bits:
      2     0x04    UNDERLINE   Baseline line after string
      3     0x08    SHADOW      Dark offset copy behind string
 
-     v3.1: All four attributes are now rendered. Previously
-     parsed but not applied in any known implementation.
+     These are RIPlib v3.1 effects. RIPtel draws line decorations
+     for masks 4 and 8. See §11.5 and §12 D-49 for the distinction.
      Bold uses double-stroke, italic uses FPU shear, underline
      draws at baseline+2, shadow uses dimmed RGB332 color.
 
@@ -486,17 +485,22 @@ Attribute bits:
 
      Function:     Scene Header
      Command:      |h                        (BASE 64 -- see 1.5.1)
-     Arguments:    type:2 id:4 flags:2
-     Format:       !|h<type><id><flags>|
+     Arguments:    revision:2 flags:4 count:2
+     Format:       !|h<revision><flags><count>|
+     Example:      !|h01000000|     Revision 1, no reset flags or records
 
-Defines metadata for the current RIPscrip scene (type,
-identifier, and behavioral flags).
+The base record has eight base-64 digits. After decoding, the
+RIPtel 3.00.04 validator accepts revisions 0 and 1, flags 0 through
+31 and a count of subsequent records. The driver dispatches records
+by selector. See §12 D-48 for the argument counts and test boundary.
+The exact wire encoding of a multi-record list remains unverified.
 
-The driver accepts several signatures for this letter and selects among
-them by how many characters the stream supplies; RIPlib takes the first
-match by length.  No scene in TeleGrafix's shipped content uses '|h', so
-the base-64 marking follows the dispatch record rather than observed
-content.
+RIPlib currently stores the three fields in header_type, header_id
+and header_flags respectively. The legacy member names do not describe
+the driver's semantics. RIPlib restores filled borders and accepts
+short forms by length. It does not run the native reset sequence or
+apply a list of header records. No shipped scene in the checked
+corpus establishes a different interpretation.
 
 
 ---------------------------------------------------------------------

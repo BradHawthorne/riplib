@@ -186,11 +186,17 @@ Palette slot switching:
 11.5  RESURRECTED DEAD CODE (v3.1)
 ---------------------------------------------------------------------
 
-The following features existed as code in the DLL (parsed, stored)
-but never produced visible output. They were effectively dead code.
-v3.1 activates them with working implementations.
+This historical inventory includes dormant branches, later corrections
+and RIPlib rendering choices. The entry number is stable even when a
+fresh trace shows the driver used a feature. The pinned driver reports
+3.00.04. All addresses below are relative to its image base (§12.1).
 
-§DEAD.1 — Font attribute rendering (|f command):
+§DEAD.1 — Font attribute rendering (|q command, corrected):
+     The original entry below is superseded. RIPtel uses masks 4
+     and 8 for two line decorations. RIPlib draws a shadow for 8.
+     See §12 D-49 for measurements and limits on the other masks.
+
+     Original assessment:
      The DLL parsed font_attrib bits (bold, italic, underline,
      shadow) from the RIP_FONT_ATTRIB command and stored them
      in the GFXSTYLE structure. However, the BGI stroke font
@@ -253,13 +259,11 @@ v3.1 activates them with working implementations.
      v3.1: All three patterns implemented with their correct
      8×8 bitmaps per the Borland BGI specification.
 
-§DEAD.7 — Patterned flood fill:
-     The DLL's flood fill command accepted a fill pattern setting
-     but the flood fill algorithm always filled with a solid color.
-     The GDI brush for patterned fill was created but never applied
-     to the ExtFloodFill call in the border-color codepath.
-     v3.1: Two-pass algorithm — solid fill first (for boundary
-     tracking), then pattern application over the filled region.
+§DEAD.7 — Flood fill stub (corrected):
+     The pinned DLL maps |F to a single RET at RVA 0x1B2FD. The old
+     description of a partially working ExtFloodFill path cannot be
+     reproduced through that slot. See §12 D-9. RIPlib implements
+     the border fill and pattern pass locally.
 
 §DEAD.8 — Text justification rendering (corrected):
      RIPtel uses the alignment in the font-0 path. Slot 74 validates
@@ -267,6 +271,49 @@ v3.1 activates them with working implementations.
      code at 0x415B5 applies the anchor. Horizontal font 0 defaults
      to left/top. RIPlib follows those anchors with its own metrics.
      See §2.7 for the flag values and measurement limits.
+
+§DEAD.9 — Dormant 80×30 text grid (confirmed 2026-12-12):
+     The shipping |w handler asks for a mode at RVAs 0x20AA1 and
+     0x20AB8. The routine at 0x3DC6E always returns zero in AX.
+     The normal mode selects grid dimensions from the font number.
+
+     Font         Shipping |w        Alternate helper input
+     ----         -----------        ----------------------
+       0             80×43                  80×30
+       1             91×43                  80×30
+       2             80×25                  80×30
+       3             91×25                  80×30
+       4             40×25                  80×30
+
+     A nonzero mode makes the column and row helpers at 0xE3B1 and
+     0xE3EC return constants. The extended window handler |b calls
+     the same zero-return routine at 0x1B2A2. A nonzero result would
+     force font 0 at 0x1B2AF.
+
+     Status: dormant in both shipping paths. No wire value or display
+     resolution is established for this mode. RIPlib retains the five
+     ordinary grids in §2.34. See §12 D-47 and reproduce with
+     python scripts/dll-grid-fixtures.py /path/to/RIPSCRIP.DLL
+
+§DEAD.10 — Unfinished popup-list shortcuts (documentary evidence):
+     RIPTEL.HLP topic 137, Popup Lists, describes tilde or underscore
+     markers around a key in the description. A release note in that
+     same topic says selection by these keys is unfinished. In the
+     response, the characters are literal. No unreachable routine has
+     been identified for this feature. Do not generalize it to the
+     working mouse-field and button hotkeys in §3.
+     See ../riptel-help/ERRATA.md and §12 D-50.
+
+§DEAD.11 — Nine block-transfer placeholders in the client EXE:
+     These addresses belong to the expanded RIPtel.exe image in
+     ../riptel-help/RESEARCH.md. The client reads the driver's
+     transfer type at RVA 0x847E and indexes eleven destinations.
+     Types 0..6, 9 and 10 request the filename, format a message in
+     a stack buffer and return via 0x7548. No UI or transfer call
+     consumes that result. Only 7 and 8 reach the shared worker
+     at 0x203E0 here. These branches are reachable in the switch.
+     Whether the driver can select every one is a separate question.
+     Do not advertise extra protocols based on these labels.
 
 ---------------------------------------------------------------------
 11.6  RIPlib DELIBERATE DEVIATIONS (2026-05-30 re-audit, C-012)

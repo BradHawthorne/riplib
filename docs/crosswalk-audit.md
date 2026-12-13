@@ -5,6 +5,11 @@ contains every DLL dispatch row, RIPlib source handler, and upstream command
 inventory row. This is a command inventory and static syntax audit, not a
 claim of terminal-feature or pixel parity.
 
+The [subsequent RIPtel feature audit](riptel-help/PARITY.md) adds
+native loopback replies, checks against the client executable and
+81 auxiliary streams. The historical counts and source fingerprints
+below describe the original audit.
+
 ## Inputs and result
 
 | Input | Exact scope |
@@ -80,8 +85,8 @@ to the exact upstream lines at the pinned revision.
 | `\|1I` | `n n 1 1 1 1 1` | `n n 2 1 1 1` | Same default total, different subdivision |
 | `\|1M` | `2 n n n n 1 1 2 3` | `2 n n n n 1 1 5` | Same total. RIPtel reads a hotkey from the first pair of the five 1.54 reserved digits (§12 D-15). |
 | `\|1R` | `2 6` | `8` | Same prefix total, different subdivision |
-| `\|1T` | `n n n n 1 1` | `n n n n 2` | Same total, merged fields |
-| `\|1w` | `1 3` | `4` | Same total, missing separate mode field |
+| `\|1T` | `n n n n 1 1` | `n n n n 2` | Same total. The driver checks column and article separately. RIPlib exposes both indices (§3.7). |
+| `\|1w` | `1 3` | `4` | Same total. The driver separates mode from three reserved digits before the filename (§3.21). |
 | `\|2W` | `1 n n n n 2 2` | `1 n n n n 4` | Same total, merged fields |
 | `\|2A`, `\|2B`, `\|2E` | `1 2` | `2` | Three characters versus two |
 | `\|2T`, `\|2Y` | `1 2` | `1 1` | Three characters versus two |
