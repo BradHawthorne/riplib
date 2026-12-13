@@ -130,6 +130,12 @@ The 36 drawing ports share the master by default. With storage attached, a port 
 - **Teardown** — after disconnect, release caller-owned storage and destroy the arena with `psram_arena_destroy`. Keep borrowed font data alive while attached.
 - **Multiple sessions** — serialize drawing and parser access. The framebuffer, drawing state and active session are shared. Explicit `*_state` event functions select a session but do not isolate the renderer across threads.
 
+### Input limits
+
+On `main` after 3.0.0, RIPlib discards oversized commands and uploads. A command can hold 1,023 argument bytes. The host-command callback accepts up to 255 decoded bytes and a mouse or button action can store 127 bytes. A file upload can carry 128 KiB of data. See [framing and recovery](docs/spec/01-wire-format.md) and [icon decoding](docs/spec/09-icon-pipeline.md) for details.
+
+Use `rip_icn_parse_sized` with the destination capacity in bytes when decoding icons directly. The older `rip_icn_parse` depends on the caller allocating the full measured image. The host remains responsible for the size and lifetime of its framebuffer and for authorizing file transfers, URLs and other external actions.
+
 ### Terminal interaction
 
 - Set `session.tw_use_cells = true` after initialization for standard RIPtel text windows. The built-in [ANSI subset](docs/spec/01-wire-format.md) supports cursor movement, erasure, scrolling, indexed colors and status replies. Use `rip_set_ansi_handler` to delegate ANSI handling to the host.

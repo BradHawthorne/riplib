@@ -43,10 +43,11 @@ void draw_set_dirty_callback(draw_dirty_callback_t cb);
 void draw_mark_all_dirty(void);
 
 /* ── Initialization ──────────────────────────────────────────────── *
- * Contract: pitch >= width, and pitch * height must not exceed INT_MAX —
- * the renderer indexes the framebuffer with int arithmetic on the hot
- * paths, so a larger surface would overflow.  The shipped 640×400 target
- * is far within this bound; protocol coordinates are capped at ~1480. */
+ * Width and height are 1..32768 so the last pixel on each axis has
+ * a signed 16-bit coordinate. Pitch is the row stride in bytes, at
+ * least width. Supply pitch * height bytes, at most INT_MAX. A NULL
+ * framebuffer or invalid dimensions disable drawing until reinitialized.
+ * Clearing the screen writes width bytes per row and preserves padding. */
 void draw_init(uint8_t *framebuf, uint16_t pitch, uint16_t width, uint16_t height);
 
 /* ── Clip save/restore ───────────────────────────────────────────── *
@@ -153,7 +154,7 @@ uint8_t draw_get_pixel(int16_t x, int16_t y);
 /* ── Text overlay ────────────────────────────────────────────────── *
  * Render a string at pixel coordinates using a bitmap font.
  * font: pointer to glyph bitmap data (8 bytes/glyph for 8-high,
- *        16 bytes/glyph for 16-high). NULL = use character_rom.
+ *        16 bytes/glyph for 16-high). NULL or a zero height draws nothing.
  *        CONTRACT: the buffer must hold at least 256 * font_height
  *        bytes (one full 256-glyph table) — glyphs are indexed as
  *        font[(uint8_t)ch * font_height + row], so any byte 0x00-0xFF

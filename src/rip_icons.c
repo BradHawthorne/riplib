@@ -16,7 +16,8 @@
 #include <string.h>
 
 static bool name_is_safe(const char *name, int name_len) {
-    if (!name || name_len <= 0)
+    /* Keys stop at the first dot. Never enqueue or allocate an empty key. */
+    if (!name || name_len <= 0 || name[0] == '.')
         return false;
 
     for (int i = 0; i < name_len; i++) {
@@ -193,7 +194,7 @@ static bool rip_icon_cache_bmp_impl(rip_icon_state_t *state,
 
     if (!state || !name_is_safe(name, name_len) || !data || size < 54)
         return false;
-    if (size < 54 || data[0] != 'B' || data[1] != 'M')
+    if (data[0] != 'B' || data[1] != 'M')
         return false;
     existing = runtime_cache_find(state, name, name_len);
     if (existing >= 0 && !replace)
@@ -206,6 +207,13 @@ static bool rip_icon_cache_bmp_impl(rip_icon_state_t *state,
                             ((uint32_t)data[11] << 8) |
                             ((uint32_t)data[12] << 16) |
                             ((uint32_t)data[13] << 24);
+    uint32_t dib_size = (uint32_t)data[14] | ((uint32_t)data[15] << 8) |
+                        ((uint32_t)data[16] << 16) | ((uint32_t)data[17] << 24);
+    /* These fields require a BITMAPINFOHEADER or a larger compatible DIB.
+     * The pixel array must start after both headers. */
+    if (pixel_offset < 54 || pixel_offset >= (uint32_t)size ||
+        dib_size < 40 || dib_size > pixel_offset - 14u)
+        return false;
     int32_t width  = (int32_t)((uint32_t)data[18] |
                                ((uint32_t)data[19] << 8) |
                                ((uint32_t)data[20] << 16) |
@@ -222,10 +230,10 @@ static bool rip_icon_cache_bmp_impl(rip_icon_state_t *state,
     if (bpp != 4 && bpp != 8) return false;
     if (width <= 0 || width > 640) return false;
 
+    /* Validate the signed range before negating a top-down height. */
+    if (height < -400 || height == 0 || height > 400) return false;
     bool bottom_up = (height > 0);
     if (height < 0) height = -height;
-    if (height == 0 || height > 400) return false;
-    if (pixel_offset >= (uint32_t)size) return false;
 
     uint64_t row_bytes;
     if (bpp == 4)
@@ -312,6 +320,7 @@ bool rip_icon_request_file(rip_icon_state_t *state,
     for (int i = 0; i < name_len; i++) {
         if (name[i] == '.') { name_len = i; break; }
     }
+    if (name_len == 0) return false;
     if (name_len > RIP_FILE_NAME_MAX) name_len = RIP_FILE_NAME_MAX;
 
     /* Don't queue duplicates */

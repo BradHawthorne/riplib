@@ -218,6 +218,7 @@ static int8_t bgi_fill_to_card(uint8_t bgi_style) {
  * ===================================================================== */
 
 void ripscrip2_init(ripscrip2_state_t *s) {
+    if (!s) return;
     memset(s->vga_palette, 0, sizeof(s->vga_palette));
     s->palette_custom = false;
     s->window_active  = false;
@@ -803,6 +804,23 @@ static void rip_port_copy(rip_state_t *rs,
  * ripscrip2_execute -- Level 2 command dispatcher
  * ===================================================================== */
 
+/* Half-open bounds for per-pixel work. Keep the unclipped origin and
+ * dimensions for the gradient interpolation and alpha dither phase. */
+typedef struct { int32_t left, top, right, bottom; } rip2_box_t;
+
+static bool rip2_visible_box(rip2_box_t *box, int x, int y, int w, int h) {
+    if (w <= 0 || h <= 0) return false;
+    box->left = draw_get_clip_x0();
+    box->top = draw_get_clip_y0();
+    box->right = (int32_t)draw_get_clip_x1() + 1;
+    box->bottom = (int32_t)draw_get_clip_y1() + 1;
+    if (box->left < x) box->left = x;
+    if (box->top < y) box->top = y;
+    if (box->right > x + w) box->right = x + w;
+    if (box->bottom > y + h) box->bottom = y + h;
+    return box->left < box->right && box->top < box->bottom;
+}
+
 void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
                        char cmd,
                        const char *raw, int raw_len,
@@ -810,7 +828,26 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
 {
     comp_context_t *c = (comp_context_t *)ctx;
     (void)c;
-    (void)param_count;
+    if (!s || raw_len < 0 || (raw_len && !raw) ||
+        param_count < 0 || (param_count && !params)) return;
+    if (!rs) {
+        /* Standalone drawing and scale inspection need no session. */
+        switch (cmd) {
+        case RIP2_CMD_SET_PALETTE: case RIP2_CMD_QUERY_PALETTE:
+        case RIP2_CMD_SET_WINDOW:  case RIP2_CMD_SCALE_TEXT:
+        case RIP2_CMD_GRADIENT:    case RIP2_CMD_CHORD:
+        case RIP2_CMD_SCROLLBAR:   case RIP2_CMD_MENU:
+        case RIP2_CMD_DIALOG:
+            break;
+        default:
+            return;
+        }
+    }
+    /* A two-digit base-64 MegaNum is at most 4095. Direct callers also
+     * use signed offsets for partially visible rectangles. Bound geometry
+     * before Y scaling or narrowing, including when bypassing the parser. */
+    for (int i = 0; i < param_count && i < 8; ++i)
+        if (params[i] < -4095 || params[i] > 4095) return;
 
     switch (cmd) {
 
@@ -1081,6 +1118,7 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
         if (param_count < 4)
             break;
         uint8_t old_color = draw_get_color();
+        if (params[2] <= 0 || params[3] <= 0) break;
         s->win_x = params[0];
         s->win_y = scale_y(params[1]);
         s->win_w = params[2];
@@ -1088,8 +1126,12 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
         s->window_active = true;
         draw_set_color(7);
         draw_rect(s->win_x, s->win_y, s->win_w, s->win_h, false);
-        draw_set_color(1);
-        draw_rect(s->win_x + 1, s->win_y + 1, s->win_w - 2, 14, true);
+        if (s->win_w > 2 && s->win_h > 2) {
+            int title_h = s->win_h - 2;
+            draw_set_color(1);
+            draw_rect(s->win_x + 1, s->win_y + 1, s->win_w - 2,
+                      (int16_t)(title_h < 14 ? title_h : 14), true);
+        }
         draw_set_color(old_color);
         break;
     }
@@ -1145,6 +1187,8 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
         int16_t gy = scale_y(params[1]);
         int16_t gw = params[2];
         int16_t gh = scale_y(params[3]);
+        rip2_box_t box;
+        if (!rip2_visible_box(&box, gx, gy, gw, gh)) break;
         uint8_t c1 = s->vga_palette[params[4] & 0xFF];
         uint8_t c2 = s->vga_palette[params[5] & 0xFF];
         /* mode: 0=horizontal (vary X), 1=vertical (vary Y), 2=radial (§A2G.13).
@@ -1166,8 +1210,11 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
             int16_t cy = (int16_t)(gy + gh / 2);
             float max_d2 = (float)((gw * gw + gh * gh) / 4);
             if (max_d2 <= 0.0f) max_d2 = 1.0f;
-            for (int16_t y = gy; y < gy + gh; y++) {
-                for (int16_t x = gx; x < gx + gw; x++) {
+            /* Consecutive pixels often quantize to the same RGB332 value.
+             * Reuse its palette index within this command only. */
+            int previous = -1;
+            for (int32_t y = box.top; y < box.bottom; ++y) {
+                for (int32_t x = box.left; x < box.right; ++x) {
                     float dx = (float)(x - cx);
                     float dy = (float)(y - cy);
                     float t = (dx * dx + dy * dy) / max_d2;
@@ -1177,16 +1224,20 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
                     int b = b1 + (int)((b2 - b1) * t);
                     uint8_t color = (uint8_t)(((r & 7) << 5) |
                                               ((g & 7) << 2) | (b & 3));
-                    draw_set_color(rip2_nearest_palette_index(s, color));
-                    draw_pixel(x, y);
+                    if (previous != color) {
+                        draw_set_color(rip2_nearest_palette_index(s, color));
+                        previous = color;
+                    }
+                    draw_pixel((int16_t)x, (int16_t)y);
                 }
             }
         } else {
             bool vertical = (mode == 1);
             int steps = vertical ? gh : gw;
-            if (steps <= 0) steps = 1;
             int denom = (steps > 1) ? (steps - 1) : 1;
-            for (int i = 0; i < steps; i++) {
+            int first = vertical ? box.top - gy : box.left - gx;
+            int end = vertical ? box.bottom - gy : box.right - gx;
+            for (int i = first; i < end; ++i) {
                 int r = r1 + (r2 - r1) * i / denom;
                 int g = g1 + (g2 - g1) * i / denom;
                 int b = b1 + (b2 - b1) * i / denom;
@@ -1233,7 +1284,8 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
     case RIP2_CMD_SET_REFRESH: {
         /* Slot 117 ignores the mega4 but assigns its STRING through
          * refreshAssignCommand (0x03E43C). Empty/$OFF$ removes the binding. */
-        if (raw_len < 4) break;
+        if (raw_len < 4 || raw_len - 4 >= (int)sizeof(rs->refresh_command) ||
+            memchr(raw + 4, '\0', (size_t)(raw_len - 4))) break;
         rs->refresh_res = (uint32_t)(mega1(raw + 0) * 46656 +
                                          mega1(raw + 1) * 1296 +
                                          mega1(raw + 2) * 36 +
@@ -1252,15 +1304,20 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
         uint8_t old_color = draw_get_color();
         int16_t sx = params[0], sy = scale_y(params[1]);
         int16_t sw = params[2], sh = scale_y(params[3]);
+        if (sw <= 0 || sh <= 0) break;
         /* Draw track */
         draw_set_color(7);  /* light gray */
         draw_rect(sx, sy, sw, sh, true);
         /* Draw thumb */
         int range = params[5] - params[4];
         if (range > 0) {
-            int thumb_h = sh * params[7] / range;
+            int32_t thumb_h = (int32_t)sh * params[7] / range;
             if (thumb_h < 8) thumb_h = 8;
-            int thumb_y = sy + (sh - thumb_h) * (params[6] - params[4]) / range;
+            if (thumb_h > sh) thumb_h = sh;
+            int value = params[6] - params[4];
+            if (value < 0) value = 0;
+            if (value > range) value = range;
+            int32_t thumb_y = sy + (sh - thumb_h) * value / range;
             draw_set_color(8);  /* dark gray */
             draw_rect(sx, (int16_t)thumb_y, sw, (int16_t)thumb_h, true);
         }
@@ -1281,6 +1338,7 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
         uint8_t old_color = draw_get_color();
         int16_t my = scale_y(params[0]);
         int16_t mh = scale_y(params[1]);
+        if (mh <= 0) break;
         draw_set_color((uint8_t)(params[2] & 0xFF));
         draw_rect(0, my, 640, mh, true);
         /* Bottom border */
@@ -1300,6 +1358,7 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
         uint8_t old_color = draw_get_color();
         int16_t dx = params[0], dy = scale_y(params[1]);
         int16_t dw = params[2], dh = scale_y(params[3]);
+        if (dw <= 0 || dh <= 0) break;
         /* Shadow */
         draw_set_color(0);
         draw_rect((int16_t)(dx + 2), (int16_t)(dy + 2), dw, dh, true);
@@ -1308,7 +1367,7 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
         draw_rect(dx, dy, dw, dh, true);
         /* Title bar */
         draw_set_color((uint8_t)(params[4] & 0xFF));
-        draw_rect(dx, dy, dw, 16, true);
+        draw_rect(dx, dy, dw, dh < 16 ? dh : 16, true);
         /* Border */
         draw_set_color(0);
         draw_rect(dx, dy, dw, dh, false);
@@ -1391,6 +1450,8 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
             int16_t aw = params[2];
             int16_t ah = scale_y(params[3]);
             uint8_t color = (uint8_t)(params[4] & 0xFF);
+            rip2_box_t box;
+            if (!rip2_visible_box(&box, ax, ay, aw, ah)) break;
             int alpha = params[5];
             uint8_t old_color = draw_get_color();
             if (alpha > 35)
@@ -1402,12 +1463,12 @@ void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
             draw_set_color(color);
             if (alpha == 35) {
                 draw_rect(ax, ay, aw, ah, true);
-            } else if (alpha > 0 && aw > 0 && ah > 0) {
-                for (int16_t yy = 0; yy < ah; yy++) {
-                    for (int16_t xx = 0; xx < aw; xx++) {
-                        int threshold = ((xx * 17 + yy * 31) % 35);
+            } else if (alpha > 0) {
+                for (int32_t y = box.top; y < box.bottom; ++y) {
+                    for (int32_t x = box.left; x < box.right; ++x) {
+                        int threshold = ((x - ax) * 17 + (y - ay) * 31) % 35;
                         if (threshold < alpha)
-                            draw_pixel((int16_t)(ax + xx), (int16_t)(ay + yy));
+                            draw_pixel((int16_t)x, (int16_t)y);
                     }
                 }
             }

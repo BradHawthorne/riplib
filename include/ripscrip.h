@@ -726,7 +726,7 @@ struct rip_state_s {
 
     /* Per-session file-upload staging for dynamic BMP/ICN cache fills. */
     uint8_t *upload_buf;
-    int      upload_pos;
+    int      upload_pos; /* -1 discards the rest of an oversized upload */
     char     upload_name[16];
     int      upload_name_len;
     uint8_t  upload_name_remaining;

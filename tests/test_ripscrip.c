@@ -7,6 +7,7 @@
 
 #include "bgi_font.h"
 #include "drawing.h"
+#include "rip_icn.h"
 #include "rip_icons.h"
 #include "ripscrip.h"
 #include "ripscrip2.h"
@@ -588,6 +589,43 @@ static void test_preproc_malformed_directive_recovers(void) {
         FAIL("malformed directive left parser wedged");
 }
 
+static void test_preproc_payload_boundaries(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("incomplete inline directives cannot commit a partial command");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1R00000000first<<IF 1\r\n"
+                          "!|1R00000000second<<IF 1>\n"
+                          "!|1R00000000third<<01234567890123456789012345678901"
+                          "|1\x1b" "0000hidden>>end|1\x1b" "0000ok|\r\n");
+    if (s.icon_state.request_count || tx_len != 2 || memcmp(tx_capture, "ok", 2)) {
+        FAIL("partial file request or oversized directive tail reached dispatch"); return;
+    }
+    feed_script(&s, &ctx, "!|1D00000$APP0$=ab<<IF 0>><<hidden>><<ENDIF>>cd|\r\n");
+    if (strcmp(s.app_vars[0], "abcd")) {
+        FAIL("suppressed text leaked from an unrecognized directive"); return;
+    }
+    PASS();
+}
+
+static void test_if_numeric_bounds(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("numeric IF operands are complete, quoted or signed decimals");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1\x1b" "0000<<IF -1 < \"2\">>ok<<ENDIF>>"
+                          "<<IF 123oops>=123>>bad<<ENDIF>>"
+                          "<<IF -99999999999999999999999<0>>bad<<ENDIF>>|\r\n");
+    if (tx_len != 2 || memcmp(tx_capture, "ok", 2)) {
+        FAIL("invalid numeric operand selected a branch"); return;
+    }
+    tx_reset();
+    strcpy(s.app_vars[0], "abcdefghijklmnopqrstuvwxyz");
+    feed_script(&s, &ctx, "!|1\x1b" "0000<<IF $APP0$$APP0$$APP0$$APP0$$APP0$=no>>bad<<ENDIF>>|\r\n");
+    if (tx_len) { FAIL("partial expression selected a branch"); return; }
+    PASS();
+}
+
 static void test_activate_restores_clip(void) {
     rip_state_t s;
     comp_context_t ctx;
@@ -685,6 +723,127 @@ static void test_truncated_bmp_rejected(void) {
         FAIL("truncated BMP was cached");
 }
 
+static void test_image_arena_remaining_capacity(void) {
+    uint8_t storage[64];
+    psram_arena_t arena = {storage, sizeof(storage), 0};
+    TEST("arena checks rounding and remaining capacity independently");
+    if (psram_arena_alloc(&arena, 1) != storage || arena.used != 32 ||
+        psram_arena_alloc(&arena, UINT32_MAX) ||
+        psram_arena_alloc(&arena, UINT32_MAX - 31u) ||
+        psram_arena_alloc(&arena, 33) || arena.used != 32 ||
+        psram_arena_alloc(&arena, 32) != storage + 32 || arena.used != 64 ||
+        psram_arena_alloc(&arena, 1) || arena.used != 64) {
+        FAIL("failed allocation moved the cursor or exact fit was refused"); return;
+    }
+    PASS();
+}
+
+static void test_image_bmp_header_bounds(void) {
+    uint8_t bmp[62] = {
+        [0] = 'B', [1] = 'M', [2] = 62, [10] = 54, [14] = 40,
+        [18] = 1, [22] = 0xfe, [23] = 0xff, [24] = 0xff, [25] = 0xff,
+        [26] = 1, [28] = 8, [54] = 3, [58] = 5
+    };
+    rip_state_t s; comp_context_t ctx; rip_icon_t icon;
+    TEST("BMP accepts top-down rows and rejects overlapping headers");
+    init_fixture(&s, &ctx);
+    if (!rip_icon_cache_bmp(&s.icon_state, "TOP", 3, bmp, sizeof(bmp)) ||
+        !rip_icon_lookup(&s.icon_state, "TOP", 3, &icon) ||
+        icon.width != 1 || icon.height != 2 || icon.pixels[0] != 3 || icon.pixels[1] != 5) {
+        FAIL("valid top-down BMP did not retain its row order"); return;
+    }
+    uint32_t used = s.psram_arena.used;
+    bmp[10] = 53;
+    if (rip_icon_cache_bmp_replace(&s.icon_state, "TOP", 3, bmp, sizeof(bmp))) {
+        FAIL("pixel offset inside the BMP header accepted"); return;
+    }
+    bmp[10] = 54;
+    bmp[14] = 108;
+    if (rip_icon_cache_bmp_replace(&s.icon_state, "TOP", 3, bmp, sizeof(bmp))) {
+        FAIL("truncated extended BMP header accepted"); return;
+    }
+    bmp[14] = 40;
+    bmp[22] = bmp[23] = bmp[24] = 0;
+    bmp[25] = 0x80;  /* signed minimum has no positive int32_t magnitude */
+    if (rip_icon_cache_bmp_replace(&s.icon_state, "TOP", 3, bmp, sizeof(bmp)) ||
+        s.psram_arena.used != used || !rip_icon_lookup(&s.icon_state, "TOP", 3, &icon) ||
+        icon.height != 2 || icon.pixels[0] != 3 || icon.pixels[1] != 5) {
+        FAIL("invalid BMP replacement affected storage or cached image"); return;
+    }
+    PASS();
+}
+
+static void test_image_icn_output_capacity(void) {
+    static const uint8_t icn[14] = {[0] = 1, [2] = 1, [6] = 0x80, [11] = 0x40};
+    uint16_t w = 7, h = 8;
+    uint8_t out[6] = {9,9,9,9,9,9};
+    TEST("bounded ICN decode checks output capacity before any writes");
+    if (rip_icn_parse_sized(icn, sizeof(icn), out + 1, 3, &w, &h) ||
+        w != 7 || h != 8 || memcmp(out, (uint8_t[]){9,9,9,9,9,9}, sizeof(out))) {
+        FAIL("short output changed data"); return;
+    }
+    if (!rip_icn_parse_sized(icn, sizeof(icn), out + 1, 4, &w, &h) ||
+        w != 2 || h != 2 || memcmp(out, (uint8_t[]){9,1,0,0,2,9}, sizeof(out))) {
+        FAIL("exact-size decode or output guards"); return;
+    }
+    PASS();
+}
+
+static void test_image_icn_result_arguments(void) {
+    static const uint8_t icn[10] = {[6] = 0x80};
+    uint16_t w = 9, h = 9;
+    uint8_t pixel = 7;
+    TEST("ICN validates result pointers before publishing dimensions");
+    if (rip_icn_parse(icn, sizeof(icn), &pixel, NULL, &h) ||
+        rip_icn_parse(icn, sizeof(icn), &pixel, &w, NULL) ||
+        rip_icn_parse(icn, sizeof(icn), NULL, &w, &h) ||
+        rip_icn_parse(icn, sizeof(icn) - 1, &pixel, &w, &h) ||
+        w != 9 || h != 9 || pixel != 7 ||
+        !rip_icn_parse(icn, sizeof(icn), &pixel, &w, &h) ||
+        w != 1 || h != 1 || pixel != 1) {
+        FAIL("bad ICN outputs or exact-size decode"); return;
+    }
+    PASS();
+}
+
+static void test_image_cache_refusal_preserves_arena(void) {
+    static const uint8_t bmp[58] = {
+        [0] = 'B', [1] = 'M', [2] = 58, [10] = 54, [14] = 40,
+        [18] = 1, [22] = 1, [26] = 1, [28] = 8
+    };
+    rip_state_t s; comp_context_t ctx;
+    TEST("failed icon saves preserve the clipboard and arena");
+    init_fixture(&s, &ctx);
+    if (!rip_clipboard_capture(&s, 0, 0, W + 1, 1)) {
+        FAIL("could not capture expanded clipboard"); return;
+    }
+    uint32_t used = s.psram_arena.used;
+    if (rip_cache_clipboard_as_icon(&s, "WIDE", 4, NULL) || s.psram_arena.used != used ||
+        !s.clipboard.valid || s.clipboard.width != W + 1) {
+        FAIL("oversized icon save affected storage or clipboard"); return;
+    }
+    if (rip_icon_request_file(&s.icon_state, ".BMP", 4) ||
+        rip_icon_cache_bmp(&s.icon_state, ".BMP", 4, bmp, sizeof(bmp)) ||
+        rip_icon_pending_requests(&s.icon_state) || rip_icon_cache_count(&s.icon_state) ||
+        s.psram_arena.used != used) {
+        FAIL("empty basename entered the request queue or consumed storage"); return;
+    }
+    uint8_t pixel = 7;
+    for (int i = 0; i < RIP_ICON_CACHE_MAX; ++i) {
+        char key[16];
+        int n = snprintf(key, sizeof(key), "I%d", i);
+        if (!rip_icon_cache_pixels(&s.icon_state, key, n, &pixel, 1, 1)) {
+            FAIL("could not fill icon cache"); return;
+        }
+    }
+    if (!rip_clipboard_store_pixels(&s, &pixel, 1, 1) ||
+        rip_cache_clipboard_as_icon(&s, "NEW", 3, NULL) || s.psram_arena.used != used ||
+        !rip_cache_clipboard_as_icon(&s, "I0", 2, NULL)) {
+        FAIL("full icon cache failed to distinguish insertion from replacement"); return;
+    }
+    PASS();
+}
+
 static void test_zero_height_bmp_rejected(void) {
     /* Minimum-size 8bpp 1x0 BMP — height field is zero.  Should fail
      * rip_icon_cache_bmp (was a soft-spot before L13). */
@@ -732,6 +891,45 @@ static void test_upload_name_length_respected(void) {
         PASS();
     else
         FAIL("upload parser consumed image bytes as filename");
+}
+
+static void test_upload_payload_limit(void) {
+    static const uint8_t icn[10] = {0,0,0,0,0,0,0x80,0,0,0};
+    const int limit = 128 * 1024;
+    rip_state_t s;
+    comp_context_t ctx;
+    rip_icon_t icon;
+
+    TEST("file upload accepts exactly 128 KiB, discards overflow, then recovers");
+    init_fixture(&s, &ctx);
+    for (int extra = 0; extra <= 2; ++extra) {
+        const char *name = extra ? "BAD" : "MAX";
+        rip_file_upload_begin_state(&s, 3);
+        uint32_t used = s.psram_arena.used;
+        feed_upload_bytes(&s, (const uint8_t *)name, 3);
+        feed_upload_bytes(&s, icn, sizeof(icn));
+        for (int i = (int)sizeof(icn); i < limit + extra; ++i)
+            rip_file_upload_byte_state(&s, 0);
+        rip_file_upload_end_state(&s);
+        bool found = rip_icon_lookup(&s.icon_state, name, 3, &icon);
+        if (found != (extra == 0) || (extra && s.psram_arena.used != used)) {
+            FAIL("wrong cache/arena result at upload boundary"); return;
+        }
+    }
+    rip_file_upload_begin_state(&s, 4);
+    uint32_t used = s.psram_arena.used;
+    feed_upload_bytes(&s, (const uint8_t *)".ICN", 4);
+    feed_upload_bytes(&s, icn, sizeof(icn));
+    rip_file_upload_end_state(&s);
+    if (s.psram_arena.used != used) { FAIL("empty key consumed arena"); return; }
+    rip_file_upload_begin_state(&s, 2);
+    feed_upload_bytes(&s, (const uint8_t *)"OK", 2);
+    feed_upload_bytes(&s, icn, sizeof(icn));
+    rip_file_upload_end_state(&s);
+    if (!rip_icon_lookup(&s.icon_state, "OK", 2, &icon)) {
+        FAIL("next upload did not recover"); return;
+    }
+    PASS();
 }
 
 static void test_icn_upload_replaces_cached_name(void) {
@@ -2397,6 +2595,30 @@ static void test_query_prefix_is_four(void) {
     else FAIL("|1<ESC> did not resolve $APP0$ -- prefix width is wrong");
 }
 
+static void test_query_response_limits(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("expanded queries send complete replies only");
+    init_fixture(&s, &ctx);
+    strcpy(s.app_vars[0], "0123456789ABCDEF");
+    const char *const ends[] = {"", "x", "^M", "\\!", "$APP0$", "<<IF 1>>"};
+    for (size_t j = 0; j < sizeof(ends)/sizeof(ends[0]); ++j) {
+        tx_reset();
+        feed_script(&s, &ctx, "!|1\x1b" "0000");
+        for (int i = 0; i < 64; ++i) feed_script(&s, &ctx, "$APP0$");
+        feed_script(&s, &ctx, ends[j]);
+        feed_script(&s, &ctx, "|\r\n");
+        if (tx_len != (j ? 0 : 1024)) { FAIL("reply truncated at capacity"); return; }
+    }
+    feed_script(&s, &ctx, "!|1\x1b" "1000good|1\x1b" "1000partial");
+    rip_process(&s, &ctx, 0);
+    feed_script(&s, &ctx, "tail|\r\n");
+    if (!rip_trigger_query(&s, 1, 0) || tx_len != 4 || memcmp(tx_capture, "good", 4)) {
+        FAIL("embedded NUL replaced a valid deferred query with its prefix"); return;
+    }
+    PASS();
+}
+
 static void test_query_unknown_variable_is_silent(void) {
     rip_state_t s;
     comp_context_t ctx;
@@ -2563,6 +2785,10 @@ static void test_service_handler(void) {
     TEST("typed services isolate local sound, MIDI, tone and prompt from host replies");
     init_fixture(&s, &ctx);
     rip_set_service_handler(&s, record_service, &r);
+    feed_script(&s, &ctx, "!|1w0000short");
+    rip_process(&s, &ctx, 0);
+    feed_script(&s, &ctx, ".wav|");
+    if (r.count || tx_len) { FAIL("split sound name reached host"); return; }
     feed_script(&s, &ctx, "!|1w0000ding.wav|");
     if (r.kind != RIP_SERVICE_AUDIO || strcmp(r.text, "ding.wav")) { FAIL("wave"); return; }
     feed_script(&s, &ctx, "!|1w0000$OFF$|");
@@ -3130,29 +3356,63 @@ static void test_text_param_with_only_escape(void) {
     (void)s;
 }
 
-static void test_ridiculously_long_text(void) {
+static void test_command_capacity_and_recovery(void) {
     rip_state_t s;
     comp_context_t ctx;
+    const size_t cap = sizeof(s.cmd_buf) - 1;
 
-    TEST("text longer than cmd_buf capacity is truncated, not overflowed");
+    TEST("command capacity is exact, overflow discards through a real separator");
     init_fixture(&s, &ctx);
-    /* Build a text command with 300 'A' bytes — cmd_buf is 256. */
-    char buf[400];
-    int p = 0;
-    buf[p++] = '!';
-    buf[p++] = '|';
-    buf[p++] = 'T';
-    for (int i = 0; i < 300; i++) buf[p++] = 'A';
-    buf[p++] = '|';
-    buf[p] = '\0';
-    feed_script(&s, &ctx, buf);
-    /* Subsequent valid command must still work — cmd_len is reset by
-     * '|' regardless of overflow. */
-    feed_script(&s, &ctx, "!|X0808|");
-    if (draw_get_pixel(8, 9) != 0)  /* scale_y(8)=9 */
-        PASS();
-    else
-        FAIL("parser broken after over-long text param");
+    feed_script(&s, &ctx, "!|1\x1b" "0000");
+    for (size_t i = 4; i < cap; ++i) rip_process(&s, &ctx, 'A');
+    feed_script(&s, &ctx, "|\r\n");
+    if (tx_len != cap - 4 || tx_capture[tx_len - 1] != 'A') {
+        FAIL("full command lost data"); return;
+    }
+    /* First overflow is an ordinary byte, a two-byte escape with one
+     * byte left, or a literal backslash at capacity. */
+    const char *const ends[] = {"B", "\\|", "\\z"};
+    for (size_t j = 0; j < sizeof(ends)/sizeof(ends[0]); ++j) {
+        tx_reset();
+        feed_script(&s, &ctx, "!|1\x1b" "0000");
+        for (size_t i = 4; i < cap - (j == 1); ++i) rip_process(&s, &ctx, 'A');
+        feed_script(&s, &ctx, ends[j]);
+        feed_script(&s, &ctx, "\\|1\x1b" "0000hidden\\\r\nmore|1\x1b" "0000ok|\r\n");
+        if (tx_len != 2 || memcmp(tx_capture, "ok", 2) || s.state != RIP_ST_IDLE) {
+            FAIL("partial reply, escaped separator or continuation broke resync"); return;
+        }
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|1\x1b" "1000safe|1\x1b" "1000");
+    for (size_t i = 0; i < cap; ++i) rip_process(&s, &ctx, 'A');
+    feed_script(&s, &ctx, "<<IF 0>>\r\n!|1\x1b" "0000next|\r\n");
+    if (!rip_trigger_query(&s, 1, 0) || tx_len != 8 || memcmp(tx_capture, "nextsafe", 8) ||
+        s.cmd_len || s.cmd_char || s.is_level1 || s.preproc_suppress) {
+        FAIL("bad record modified a query slot or survived end of line"); return;
+    }
+    PASS();
+}
+
+static void test_form_feed_recovery(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("form feed ends discard and admits the next RIP line");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1\x1b" "0000");
+    for (size_t i = 0; i < sizeof(s.cmd_buf); ++i) rip_process(&s, &ctx, 'x');
+    feed_script(&s, &ctx, "\\\fdiscard");
+    if (s.state != RIP_ST_ERROR_RECOVERY || tx_len) {
+        FAIL("escaped form feed ended discard early"); return;
+    }
+    rip_process(&s, &ctx, '\f');
+    if (s.state != RIP_ST_IDLE || s.last_char != '\f' || s.is_level1 || s.cmd_len) {
+        FAIL("form feed failed to end discard"); return;
+    }
+    feed_script(&s, &ctx, "!|1\x1b" "0000ok|\r\n");
+    if (tx_len != 2 || memcmp(tx_capture, "ok", 2)) {
+        FAIL("next RIP line lost"); return;
+    }
+    PASS();
 }
 
 static void test_poly_bezier_renders_segment(void) {
@@ -3521,6 +3781,49 @@ static void test_mouse_field_rejections(void) {
         s.mouse_regions[0].text_len == 1 && s.mouse_regions[0].text[0] == 'C')
         PASS();
     else FAIL("1M command or hotkey validation mismatch");
+}
+
+static void test_mouse_field_text_limit(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1M accepts 127 host bytes and rejects truncated click commands");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1E0U0000000");
+    for (int i = 0; i < 127; ++i) rip_process(&s, &ctx, 'a');
+    feed_script(&s, &ctx, "|1M000A0A1E0U0000000");
+    for (int i = 0; i < 128; ++i) rip_process(&s, &ctx, 'b');
+    feed_script(&s, &ctx, "|1M000A0A1E0U0000000prefix");
+    rip_process(&s, &ctx, 0);
+    feed_script(&s, &ctx, "suffix|\r\n");
+    rip_mouse_event_state(&s, 25, 20, true);
+    if (s.num_mouse_regions != 1 || tx_len != 127 || tx_capture[126] != 'a') {
+        FAIL("a partial host command displaced a complete mouse field"); return;
+    }
+    PASS();
+}
+
+static void test_button_host_limit(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1U validates the third segment before drawing or registering");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1U0A0A1E0U0000<>LABEL<>");
+    for (int i = 0; i < 128; ++i) rip_process(&s, &ctx, 'b');
+    feed_script(&s, &ctx, "|1U0A0A1E0U0000<>LABEL<>prefix");
+    rip_process(&s, &ctx, 0);
+    feed_script(&s, &ctx, "suffix|\r\n");
+    if (s.num_mouse_regions || draw_get_pixel(10, 11)) {
+        FAIL("incomplete button drew or consumed a slot"); return;
+    }
+    feed_script(&s, &ctx, "!|1U0A0A1E0U0000<>LABEL<>");
+    for (int i = 0; i < 127; ++i) rip_process(&s, &ctx, 'a');
+    feed_script(&s, &ctx, "|\r\n");
+    rip_mouse_event_state(&s, 25, 20, true);
+    if (s.num_mouse_regions != 1 || tx_len != 128 ||
+        tx_capture[126] != 'a' || tx_capture[127] != '\r') {
+        FAIL("valid full-sized button lost data"); return;
+    }
+    PASS();
 }
 
 static void test_mouse_plain_field_controls(void) {
@@ -7187,6 +7490,93 @@ static void test_l1_play_midi_Z(void) {
 
 /* ── Level 2 widgets ──────────────────────────────────────────────── */
 
+static void test_l2_direct_arguments(void) {
+    rip_state_t s; comp_context_t ctx;
+    const int16_t bad[] = {1, 1, 3, 4096};
+    const int16_t good[] = {2, 90};
+    TEST("direct Level 2 entry points validate counts, session and decoded range");
+    init_fixture(&s, &ctx);
+    ripscrip2_init(NULL);
+    ripscrip2_execute(NULL, &s, &ctx, RIP2_CMD_SCALE_TEXT, NULL, 0, good, 2);
+    ripscrip2_execute(&s.rip2_state, &s, &ctx, RIP2_CMD_SET_WINDOW, NULL, 0, NULL, 4);
+    ripscrip2_execute(&s.rip2_state, &s, &ctx, RIP2_CMD_SET_WINDOW, NULL, 0, bad, 4);
+    ripscrip2_execute(&s.rip2_state, &s, &ctx, RIP2_CMD_SET_REFRESH, NULL, 4, NULL, 0);
+    ripscrip2_execute(&s.rip2_state, NULL, &ctx, RIP2_CMD_SET_REFRESH, "0000", 4, NULL, 0);
+    ripscrip2_execute(&s.rip2_state, &s, &ctx, RIP2_CMD_SCALE_TEXT, NULL, -1, good, 2);
+    if (s.rip2_state.window_active || s.rip2_state.text_scale != 1) {
+        FAIL("invalid parameters changed state"); return;
+    }
+    ripscrip2_execute(&s.rip2_state, NULL, &ctx, RIP2_CMD_SCALE_TEXT, NULL, 0, good, 2);
+    if (s.rip2_state.text_scale != 2 || s.rip2_state.text_rotation != 90) {
+        FAIL("standalone text scaling regressed"); return;
+    }
+    PASS();
+}
+
+static void test_l2_widget_bounds(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("short widgets and an oversized scrollbar thumb stay in their boxes");
+    init_fixture(&s, &ctx);
+    memset(fb, 42, sizeof(fb));
+    /* Rows 8..12 including the dialog shadow.  Large page and value
+     * exercise both range clamps on the three-pixel scrollbar. */
+    feed_script(&s, &ctx, "!|2201070403|25080704030205|230G0704030001ZZZZ|");
+    if (fb[9 * W + 2] != 1 || fb[9 * W + 9] != 2 || fb[9 * W + 17] != 8) {
+        FAIL("short widget interiors"); return;
+    }
+    for (int y = 0; y < H; ++y) {
+        for (int x = 0; x < W; ++x) {
+            if (y >= 8 && y < 11 && ((x >= 1 && x < 5) || (x >= 16 && x < 20))) continue;
+            if (y >= 8 && y < 13 && x >= 8 && x < 14) continue;
+            if (fb[y * W + x] != 42) { FAIL("widget exceeded its extent"); return; }
+        }
+    }
+    PASS();
+}
+
+static void test_l2_empty_boxes(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("zero-area Level 2 drawing commands leave the device untouched");
+    init_fixture(&s, &ctx);
+    memset(fb, 42, sizeof(fb));
+    feed_script(&s, &ctx, "!|2803030005010200|2807070500010201|2405000304|");
+    feed_script(&s, &ctx, "!|2203030500|25030305000205|230303050000010001|");
+    for (size_t i = 0; i < sizeof(fb); ++i) {
+        if (fb[i] != 42) { FAIL("empty box drew a phantom row or column"); return; }
+    }
+    PASS();
+}
+
+static void test_l2_clipped_fills(void) {
+    rip_state_t s; comp_context_t ctx;
+    uint8_t sample[9][11];
+    TEST("clipping gradients and alpha preserves interpolation and dither phase");
+    init_fixture(&s, &ctx);
+    for (int i = 0; i < 256; ++i) s.rip2_state.vga_palette[i] = (uint8_t)i;
+    draw_set_color(17);
+    for (int mode = 0; mode < 4; ++mode) {
+        int16_t p[] = {2, 1, 25, 18, 235, mode == 3 ? 19 : 1, (int16_t)mode};
+        char cmd = mode == 3 ? RIP2_CMD_ALPHA_BLEND : RIP2_CMD_GRADIENT;
+        draw_reset_clip();
+        memset(fb, 42, sizeof(fb));
+        ripscrip2_execute(&s.rip2_state, &s, &ctx, cmd, NULL, 0, p, 7);
+        for (int y = 0; y < 9; ++y) memcpy(sample[y], fb + (6 + y) * W + 8, 11);
+        memset(fb, 42, sizeof(fb));
+        draw_set_clip(8, 6, 18, 14);
+        ripscrip2_execute(&s.rip2_state, &s, &ctx, cmd, NULL, 0, p, 7);
+        for (int y = 0; y < 24; ++y) {
+            for (int x = 0; x < 30; ++x) {
+                int expected = (x >= 8 && x <= 18 && y >= 6 && y <= 14)
+                             ? sample[y - 6][x - 8] : 42;
+                if (fb[y * W + x] != expected) { FAIL("clipped output differs"); return; }
+            }
+        }
+        if (draw_get_color() != 17) { FAIL("fill changed caller color"); return; }
+    }
+    draw_reset_clip();
+    PASS();
+}
+
 static void test_l2_scrollbar_renders(void) {
     rip_state_t s; comp_context_t ctx;
     TEST("|23 renders scrollbar track + thumb");
@@ -8762,6 +9152,77 @@ static void capture_host_command(void *user, const char *text, int len) {
     int *calls=(int *)user;
     if(len==7 && memcmp(text,"$APP0$!",7)==0) ++*calls;
 }
+static void count_commands(void *user, const char *text, int len) {
+    (void)text;
+    (void)len;
+    ++*(int *)user;
+}
+
+static void test_host_text_boundaries(void) {
+    rip_state_t s; comp_context_t ctx;
+    int calls = 0;
+    char payload[257];
+    TEST("host callbacks and refresh bindings require complete text");
+    init_fixture(&s, &ctx);
+    rip_set_host_command_handler(&s, count_commands, &calls);
+    memset(payload, 'A', 254);
+    payload[254] = '\0';
+    feed_script(&s, &ctx, "!|9D0000");
+    feed_script(&s, &ctx, payload);
+    feed_script(&s, &ctx, "\\||");
+    if (calls != 1 || strlen(s.host_command) != 255 || s.host_command[254] != '|') {
+        FAIL("escaped command at the decoded limit lost data"); return;
+    }
+    memset(payload, 'B', 256);
+    payload[256] = '\0';
+    feed_script(&s, &ctx, "!|9D0000");
+    feed_script(&s, &ctx, payload);
+    feed_script(&s, &ctx, "|");
+    if (calls != 1 || s.host_command[0] != 'A') {
+        FAIL("overlong command delivered a prefix"); return;
+    }
+    feed_script(&s, &ctx, "!|9D0000X");
+    rip_process(&s, &ctx, 0);
+    feed_script(&s, &ctx, "Y|2R0001KEEP|2R0002X");
+    rip_process(&s, &ctx, 0);
+    feed_script(&s, &ctx, "Y|");
+    if (calls != 1 || s.host_command[0] != 'A' || s.refresh_res != 1 ||
+        strcmp(s.refresh_command, "KEEP")) {
+        FAIL("embedded NUL changed a host binding"); return;
+    }
+    feed_script(&s, &ctx, "!|9D0000OK|");
+    if (calls != 2 || strcmp(s.host_command, "OK")) { FAIL("did not recover"); return; }
+    PASS();
+}
+
+static void test_expanded_destination_limits(void) {
+    rip_state_t s; comp_context_t ctx;
+    char field[160];
+    TEST("URL and asset validation see the entire expanded field");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1D00000X=1234567890|");
+    /* 8 scheme bytes, 109 'a' bytes, 10 expanded bytes. */
+    memset(field, 'a', 109);
+    field[109] = '\0';
+    feed_script(&s, &ctx, "!|9G00000000https://");
+    feed_script(&s, &ctx, field);
+    feed_script(&s, &ctx, "$X$|");
+    if (strlen(s.goto_url) != 127 || s.goto_url[126] != '0') {
+        FAIL("exactly fitting URL dropped"); return;
+    }
+    feed_script(&s, &ctx, "!|9G00000000https://b");
+    feed_script(&s, &ctx, field);
+    feed_script(&s, &ctx, "$X$|");
+    if (s.goto_url[8] != 'a') { FAIL("truncated expansion stored"); return; }
+    memset(field, 'z', 127);
+    field[127] = '\0';
+    feed_script(&s, &ctx, "!|1R00000000");
+    feed_script(&s, &ctx, field);
+    feed_script(&s, &ctx, "/|1R00000000.ICN|");
+    if (s.icon_state.request_count) { FAIL("invalid asset request queued"); return; }
+    PASS();
+}
+
 static void test_host_command_delegation(void) {
     rip_state_t s; comp_context_t ctx; int calls=0;
     TEST("9D stores a host expression and delegates only when opted in");
@@ -9041,6 +9502,8 @@ int main(void) {
     test_field_tab_order_opt_in();
     test_hover_queries_after_clear();
     test_hover_queries_after_compaction();
+    test_host_text_boundaries();
+    test_expanded_destination_limits();
     test_host_command_delegation();
     test_session_radix_and_fixed_exceptions();
     test_radix_negotiated_widths();
@@ -9062,12 +9525,20 @@ int main(void) {
     test_preproc_gt_handling();
     test_preproc_nested_else();
     test_preproc_malformed_directive_recovers();
+    test_preproc_payload_boundaries();
+    test_if_numeric_bounds();
     test_activate_restores_clip();
     test_port_text_justification_roundtrip();
     test_icon_state_isolation();
     test_truncated_bmp_rejected();
     test_zero_height_bmp_rejected();
+    test_image_arena_remaining_capacity();
+    test_image_bmp_header_bounds();
+    test_image_icn_output_capacity();
+    test_image_icn_result_arguments();
+    test_image_cache_refusal_preserves_arena();
     test_upload_name_length_respected();
+    test_upload_payload_limit();
     test_icn_upload_replaces_cached_name();
     test_invalid_icn_upload_does_not_grow_arena();
     test_overlong_upload_name_rejected();
@@ -9197,7 +9668,8 @@ int main(void) {
     test_command_with_no_args();
     test_bang_pipe_with_no_command_letter();
     test_text_param_with_only_escape();
-    test_ridiculously_long_text();
+    test_command_capacity_and_recovery();
+    test_form_feed_recovery();
     test_poly_bezier_renders_segment();
     test_bounded_text_wraps();
     test_bounded_text_clips_long_word();
@@ -9216,6 +9688,8 @@ int main(void) {
     test_mouse_click_dispatches_host_string();
     test_mouse_field_hotkey();
     test_mouse_field_rejections();
+    test_mouse_field_text_limit();
+    test_button_host_limit();
     test_mouse_plain_field_controls();
     test_mouse_plain_field_escape_edges();
     test_mouse_plain_field_reset();
@@ -9284,6 +9758,7 @@ int main(void) {
     test_style_port_independence();
     test_style_attributes_and_reset();
     test_query_prefix_is_four();
+    test_query_response_limits();
     test_query_unknown_variable_is_silent();
     test_rip_line_terminators();
     test_cell_variable_actions();
@@ -9419,6 +9894,10 @@ int main(void) {
     test_l1_button_style_B();
     test_l1_set_icon_dir_N();
     test_l1_play_midi_Z();
+    test_l2_direct_arguments();
+    test_l2_widget_bounds();
+    test_l2_empty_boxes();
+    test_l2_clipped_fills();
     test_l2_scrollbar_renders();
     test_l2_menu_renders();
     test_l2_dialog_renders();

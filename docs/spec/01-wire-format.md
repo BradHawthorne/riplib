@@ -405,11 +405,35 @@ A literal '!' without the following bar is preserved.
 ---------------------------------------------------------------------
 
 A bar (7C) dispatches the preceding command and permits another
-command in the same chain. CR, LF or FF dispatches the pending
-command and returns the parser to idle, except when escaped for
-continuation. End of a receive buffer is never a terminator.
-Handlers apply their own minimum-length rules. A stream ending
-inside an unterminated command cannot assume implicit zero padding.
+command in the same chain. CR or LF dispatches the pending command
+and returns RIPlib to idle, except when escaped for continuation.
+A form feed (FF) permits a new line trigger while idle and ends
+error recovery. It does not dispatch a valid pending command.
+End of a receive buffer is never a terminator. Handlers apply their
+own minimum-length rules. A stream ending inside an unterminated
+command cannot assume implicit zero padding.
+
+RIPlib implementation limits (main after 3.0.0)
+
+     Argument buffer     1,023 bytes including retained escape pairs
+     Inline directive       31 bytes inside << and >>
+     IF expression         127 bytes after expansion
+     Deferred reply      1,024 bytes after expansion
+     |9D host command      255 bytes after escape decoding
+     |9G URL               127 bytes both before and after expansion
+
+On argument overflow the parser drops the entire command. It skips
+to the next unescaped bar or line boundary. Escaped bars and line
+continuations cannot turn a discarded suffix into a command. A
+malformed or oversized inline directive in the argument also
+invalidates that command. Deferred query templates have their own
+parser. A reply that exceeds the limit sends no bytes.
+
+Numeric IF comparisons require complete decimal operands in the
+signed 32-bit range. An invalid numeric comparison evaluates false.
+A raw NUL invalidates stored command strings such as |9D, |2R
+and deferred query templates. Use the protocol's control notation
+where supported. The host decides which actions to authorize.
 
 ---------------------------------------------------------------------
 

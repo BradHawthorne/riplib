@@ -45,8 +45,12 @@ static inline void psram_arena_init(psram_arena_t *a, uint32_t size) {
 }
 
 static inline void *psram_arena_alloc(psram_arena_t *a, uint32_t size) {
-    size = (size + 31u) & ~(uint32_t)31u;  /* 32-byte align */
-    if (!a->base || a->used + size > a->size) return NULL;
+    /* Round the allocation size without wrapping, then compare against
+     * remaining space before advancing the cursor. */
+    if (!a || !a->base || a->used > a->size || size > UINT32_MAX - 31u)
+        return NULL;
+    size = (size + 31u) & ~(uint32_t)31u;
+    if (size > a->size - a->used) return NULL;
     void *p = a->base + a->used;
     a->used += size;
     return p;

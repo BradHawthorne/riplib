@@ -342,6 +342,151 @@ static void test_invalid_init_disables_writes(void) {
         FAIL("invalid init still allowed framebuffer writes");
 }
 
+static void test_padded_surface(void) {
+    uint8_t padded[] = {11, 12, 13, 14, 15, 16, 17};
+    const uint8_t expected[] = {11, 42, 13, 14, 42, 16, 17};
+    TEST("fill_screen preserves pitch padding");
+    clear();
+    draw_init(padded + 1, 3, 1, 2);
+    draw_fill_screen(42);
+    if (memcmp(padded, expected, sizeof(padded)) == 0) PASS();
+    else FAIL("clear changed bytes outside the image");
+}
+
+static void test_device_limits(void) {
+    static uint8_t strip[INT16_MAX + 2];
+    TEST("last addressable row and column, cursor wrap");
+    clear();
+    const uint16_t count = INT16_MAX + 1u;
+    draw_init(strip, count, count, 1);
+    draw_set_pos(INT16_MAX, 0);
+    draw_write_pixel(11);
+    if (strip[INT16_MAX] != 11 || draw_get_pos_x() || draw_get_pos_y()) {
+        FAIL("cursor did not wrap at the last column"); return;
+    }
+    draw_set_clip(INT16_MAX - 1, 0, INT16_MAX - 1, 0);
+    draw_set_color(12);
+    draw_hline(INT16_MAX - 1, 0, 4);
+    if (strip[INT16_MAX - 1] != 12 || strip[INT16_MAX] != 11) {
+        FAIL("last column clip mismatch"); return;
+    }
+    draw_reset_clip();
+    draw_set_clip(INT16_MAX, 0, INT16_MAX, 0);
+    draw_set_color(15);
+    draw_flood_fill(INT16_MAX, 0, 0);
+    if (strip[INT16_MAX] != 15 || strip[INT16_MAX - 1] != 12) {
+        FAIL("flood fill escaped single-pixel clip"); return;
+    }
+    draw_init(strip, 1, 1, count);
+    draw_set_pos(0, INT16_MAX);
+    draw_write_pixel(13);
+    draw_set_color(14);
+    draw_vline(0, INT16_MAX - 1, 2);
+    if (strip[INT16_MAX] != 14 || draw_get_pos_x() || draw_get_pos_y()) {
+        FAIL("last row mismatch"); return;
+    }
+    draw_init(strip, count + 1u, count + 1u, 1);
+    if (draw_get_fb()) { FAIL("unaddressable width accepted"); return; }
+    draw_init(strip, 1, 1, count + 1u);
+    if (draw_get_fb()) { FAIL("unaddressable height accepted"); return; }
+    draw_init(strip, 1, 1, 0);
+    if (!draw_get_fb() && draw_get_clip_y1() < draw_get_clip_y0()) PASS();
+    else FAIL("zero-sized image was active");
+}
+
+static void test_small_device_clip(void) {
+    TEST("empty saved clip on a one-pixel device");
+    clear();
+    draw_clip_state_t saved;
+    draw_set_clip(3, 0, 12, 6);
+    draw_save_clip(&saved);
+    draw_init(fb, 1, 1, 1);
+    draw_restore_clip(&saved);
+    draw_set_dirty_callback(record_dirty);
+    draw_set_color(5);
+    draw_line(-1, 0, 4, 0);
+    draw_rect(-1, 0, 6, 1, true);
+    draw_vline(0, 0, 3);
+    if (fb[0] || dirty_calls) { FAIL("empty intersection modified device"); return; }
+    draw_reset_clip();
+    draw_line(-1, 0, 4, 0);
+    draw_set_dirty_callback(NULL);
+    if (fb[0] == 5 && dirty_calls == 1 && dirty_y0 == 0 && dirty_y1 == 0) PASS();
+    else FAIL("reset did not restore the one-pixel image");
+}
+
+static void test_wide_spans(void) {
+    TEST("wide spans clip before narrowing");
+    clear();
+    draw_init(fb, 4, 4, 4);
+    draw_set_color(1);
+    draw_hline(2, 1, INT16_MAX);
+    draw_vline(1, 2, INT16_MAX);
+    draw_set_dirty_callback(record_dirty);
+    draw_rect(2, 2, INT16_MAX, INT16_MAX, true);
+    draw_set_dirty_callback(NULL);
+    const uint8_t expected[16] = {
+        0,0,0,0, 0,0,1,1, 0,1,1,1, 0,1,1,1
+    };
+    if (memcmp(fb, expected, sizeof(expected)) == 0 &&
+        dirty_calls == 1 && dirty_y0 == 2 && dirty_y1 == 3) PASS();
+    else FAIL("span disappeared or incorrect dirty rows");
+}
+
+static void test_wide_intersections(void) {
+    TEST("clip long lines and polygon edges on 4x4");
+    clear();
+    draw_init(fb, 4, 4, 4);
+    draw_set_color(1);
+    draw_line(INT16_MIN, -16384, INT16_MAX - 1, 16383);
+    if (fb[0] != 1 || fb[7] != 1) { FAIL("line intersection"); return; }
+    draw_fill_screen(0);
+    const int16_t triangle[] = {
+        INT16_MIN, INT16_MIN, INT16_MAX, INT16_MAX, INT16_MAX, INT16_MIN
+    };
+    draw_polygon(triangle, 3, true);
+    const uint8_t expected[16] = {
+        1,1,1,1, 0,1,1,1, 0,0,1,1, 0,0,0,1
+    };
+    if (memcmp(fb, expected, sizeof(expected)) == 0) PASS();
+    else FAIL("edge of triangle shifted");
+}
+
+static void test_clipped_text(void) {
+    uint8_t glyphs[256] = {0};
+    TEST("custom font height is the glyph stride");
+    clear();
+    draw_init(fb, 1, 1, 1);
+    glyphs[1] = 1;
+    draw_text(0, 0, "\1", 1, glyphs, 1, 42, 0);
+    if (fb[0] == 42) PASS(); else FAIL("wrong glyph row");
+
+    TEST("long text cannot wrap back onto the left edge");
+    clear();
+    draw_init(fb, 1, 1, 1);
+    static char run[8193];
+    uint8_t font[256 * 8] = {0};
+    font[8] = 1;
+    run[8192] = 1;
+    draw_text(0, 0, run, sizeof(run), font, 8, 42, 0);
+    if (fb[0] == 0) PASS(); else FAIL("offscreen text wrapped");
+}
+
+static void test_wide_ellipse(void) {
+    TEST("wide ellipse clips to the active device");
+    clear();
+    draw_init(fb, 2, 2, 1);
+    draw_set_color(1);
+    draw_ellipse(0, 0, INT16_MAX, 2, true);
+    if (fb[0] != 1 || fb[1] != 1) { FAIL("large span lost"); return; }
+    draw_set_color(2);
+    draw_circle(INT16_MIN, 0, INT16_MAX, false);
+    draw_pie(INT16_MAX, 0, 1, 0, 90, false);
+    draw_elliptical_pie(INT16_MAX, 0, 2, 1, 0, 90, false);
+    if (fb[0] == 1 && fb[1] == 1) PASS();
+    else FAIL("entirely negative arc wrapped into view");
+}
+
 static void test_clip(void) {
     TEST("clip region prevents out-of-bounds draw");
     clear();
@@ -846,6 +991,13 @@ int main(void) {
     test_restore_region_empty_and_extreme();
     test_dirty_callback_clamps_rows();
     test_invalid_init_disables_writes();
+    test_padded_surface();
+    test_device_limits();
+    test_small_device_clip();
+    test_wide_spans();
+    test_wide_intersections();
+    test_clipped_text();
+    test_wide_ellipse();
     test_clip();
     test_copy_rect();
     test_flood_fill();

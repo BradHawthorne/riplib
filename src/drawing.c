@@ -24,6 +24,7 @@
 
 #include "drawing.h"
 #include "rip_surface.h"
+#include <limits.h>
 #include <string.h>
 #include <stdlib.h>  /* abs() */
 #include <math.h>    /* atan2f, sinf, cosf — FPU-equipped targets get a small speedup here */
@@ -43,7 +44,21 @@ rip_surface_t rip_master_surface(void) {
     return g_master;
 }
 
+/* Public clip endpoints are inclusive and signed. The row offset in
+ * the renderer is an int, even when the row stride exceeds INT16_MAX. */
+static bool valid_dimensions(uint16_t pitch, uint16_t width, uint16_t height) {
+    return width && height && pitch >= width &&
+           width <= INT16_MAX + 1u && height <= INT16_MAX + 1u &&
+           (uint32_t)pitch * height <= INT_MAX;
+}
+
 void rip_select_surface(uint8_t *pixels, uint16_t width, uint16_t height) {
+    if (pixels && !valid_dimensions(width, width, height)) {
+        g_fb = NULL;
+        g_pitch = g_width = g_height = 0;
+        draw_reset_clip();
+        return;
+    }
     g_fb = pixels ? pixels : g_master.pixels;
     g_pitch = pixels ? width : g_master.pitch;
     g_width = pixels ? width : g_master.width;
@@ -230,7 +245,7 @@ static inline void flood_mark_clear(int16_t x, int16_t y) {
  * ══════════════════════════════════════════════════════════════════ */
 
 void draw_init(uint8_t *framebuf, uint16_t pitch, uint16_t width, uint16_t height) {
-    if (!framebuf || pitch == 0 || width == 0 || height == 0 || pitch < width) {
+    if (!framebuf || !valid_dimensions(pitch, width, height)) {
         g_fb = NULL;
         g_pitch = 0;
         g_width = 0;
@@ -286,8 +301,8 @@ void draw_set_clip(int16_t x0, int16_t y0, int16_t x1, int16_t y1) {
     if (y0 > y1) { int16_t t = y0; y0 = y1; y1 = t; }
     if (x0 < 0) x0 = 0;
     if (y0 < 0) y0 = 0;
-    if (x1 >= (int16_t)g_width)  x1 = (int16_t)(g_width - 1u);
-    if (y1 >= (int16_t)g_height) y1 = (int16_t)(g_height - 1u);
+    if (x1 >= g_width)  x1 = (int16_t)(g_width - 1u);
+    if (y1 >= g_height) y1 = (int16_t)(g_height - 1u);
     g_clip_x0 = x0; g_clip_y0 = y0;
     g_clip_x1 = x1; g_clip_y1 = y1;
 }
@@ -360,7 +375,7 @@ void draw_set_arc_radius(int16_t radius) {
  * Write mode (COPY/XOR/OR) is applied here, nowhere else.
  * ══════════════════════════════════════════════════════════════════ */
 
-static inline void put_pixel(int16_t x, int16_t y) {
+static inline void put_pixel(int32_t x, int32_t y) {
     if (!draw_ready()) return;
     if (x >= g_clip_x0 && x <= g_clip_x1 &&
         y >= g_clip_y0 && y <= g_clip_y1) {
@@ -371,11 +386,11 @@ static inline void put_pixel(int16_t x, int16_t y) {
 
 /* Fill a horizontal span, respecting write mode and fill pattern.
  * This is the inner loop for all filled shapes. */
-static void fill_span(int16_t x, int16_t y, int16_t len) {
+static void fill_span(int32_t x, int32_t y, int32_t len) {
     if (!draw_ready()) return;
     if (len <= 0 || y < g_clip_y0 || y > g_clip_y1) return;
-    int16_t x0 = x;
-    int16_t x1 = (int16_t)(x + len - 1);
+    int32_t x0 = x;
+    int32_t x1 = x + len - 1;
     if (x0 < g_clip_x0) x0 = g_clip_x0;
     if (x1 > g_clip_x1) x1 = g_clip_x1;
     if (x0 > x1) return;
@@ -398,7 +413,7 @@ static void fill_span(int16_t x, int16_t y, int16_t len) {
                          : fill_patterns[0];
     uint8_t pat_row = pat[y & 7];
 
-    for (int16_t px = x0; px <= x1; px++) {
+    for (int32_t px = x0; px <= x1; px++) {
         uint8_t c = (pat_row & (0x80 >> (px & 7))) ? g_color : g_fill_color;
         row[px] = apply_write_mode(row[px], c);
     }
@@ -418,7 +433,7 @@ void draw_hline(int16_t x, int16_t y, int16_t len) {
     if (!draw_ready()) return;
     if (len <= 0 || y < g_clip_y0 || y > g_clip_y1) return;
     int16_t x0 = x;
-    int16_t x1 = (int16_t)(x + len - 1);
+    int32_t x1 = (int32_t)x + len - 1;
     if (x0 < g_clip_x0) x0 = g_clip_x0;
     if (x1 > g_clip_x1) x1 = g_clip_x1;
     if (x0 > x1) return;
@@ -429,7 +444,7 @@ void draw_hline(int16_t x, int16_t y, int16_t len) {
     if (g_write_mode == DRAW_MODE_COPY) {
         memset(&row[x0], g_color, count);
     } else {
-        for (int16_t px = x0; px <= x1; px++)
+        for (int32_t px = x0; px <= x1; px++)
             row[px] = apply_write_mode(row[px], g_color);
     }
     mark_dirty(y, y);
@@ -439,10 +454,11 @@ void draw_vline(int16_t x, int16_t y, int16_t len) {
     if (!draw_ready()) return;
     if (len <= 0 || x < g_clip_x0 || x > g_clip_x1) return;
     int16_t y0 = y;
-    int16_t y1 = (int16_t)(y + len - 1);
+    int32_t y1 = (int32_t)y + len - 1;
     if (y0 < g_clip_y0) y0 = g_clip_y0;
     if (y1 > g_clip_y1) y1 = g_clip_y1;
-    for (int16_t row = y0; row <= y1; row++) {
+    if (y0 > y1) return;
+    for (int32_t row = y0; row <= y1; row++) {
         uint8_t *p = &g_fb[row * g_pitch + x];
         *p = apply_write_mode(*p, g_color);
     }
@@ -451,7 +467,12 @@ void draw_vline(int16_t x, int16_t y, int16_t len) {
 
 void draw_fill_screen(uint8_t color) {
     if (!draw_ready()) return;
-    memset(g_fb, color, (size_t)g_height * (size_t)g_pitch);
+    if (g_pitch == g_width) {
+        memset(g_fb, color, (size_t)g_height * g_pitch);
+    } else {
+        for (int32_t y = 0; y < g_height; ++y)
+            memset(g_fb + y * g_pitch, color, g_width);
+    }
     mark_dirty(0, (int16_t)(g_height - 1));
 }
 
@@ -471,9 +492,10 @@ void draw_write_pixel(uint8_t color) {
         g_fb[g_pos_y * g_pitch + g_pos_x] = color;
         mark_dirty(g_pos_y, g_pos_y);
     }
-    g_pos_x++;
-    if (g_pos_x >= g_width) { g_pos_x = 0; g_pos_y++; }
-    if (g_pos_y >= g_height) g_pos_y = 0;
+    int32_t x = (int32_t)g_pos_x + 1, y = g_pos_y;
+    if (x >= g_width) { x = 0; y++; }
+    g_pos_x = (int16_t)x;
+    g_pos_y = y >= g_height ? 0 : (int16_t)y;
 }
 
 /* ══════════════════════════════════════════════════════════════════
@@ -485,7 +507,7 @@ void draw_write_pixel(uint8_t color) {
 #define OC_BOTTOM 4
 #define OC_TOP    8
 
-static int outcode(int16_t x, int16_t y) {
+static int outcode(int32_t x, int32_t y) {
     int code = 0;
     if (x < g_clip_x0) code |= OC_LEFT;
     else if (x > g_clip_x1) code |= OC_RIGHT;
@@ -494,7 +516,8 @@ static int outcode(int16_t x, int16_t y) {
     return code;
 }
 
-static bool clip_line(int16_t *x0, int16_t *y0, int16_t *x1, int16_t *y1) {
+static bool clip_line(int32_t *x0, int32_t *y0, int32_t *x1, int32_t *y1) {
+    if (g_clip_x0 > g_clip_x1 || g_clip_y0 > g_clip_y1) return false;
     int oc0 = outcode(*x0, *y0);
     int oc1 = outcode(*x1, *y1);
 
@@ -503,21 +526,23 @@ static bool clip_line(int16_t *x0, int16_t *y0, int16_t *x1, int16_t *y1) {
         if ((oc0 & oc1) != 0) return false;
 
         int oc_out = oc0 ? oc0 : oc1;
-        int16_t x, y;
-        int16_t dx = (int16_t)(*x1 - *x0);
-        int16_t dy = (int16_t)(*y1 - *y0);
+        /* Full-range endpoint differences need 17 bits, and their
+         * products can exceed INT32_MAX even on a one-pixel target. */
+        int32_t x, y;
+        int32_t dx = *x1 - *x0;
+        int32_t dy = *y1 - *y0;
 
         if (oc_out & OC_TOP) {
-            x = (int16_t)(*x0 + (int32_t)dx * (g_clip_y0 - *y0) / dy);
+            x = *x0 + (int32_t)((int64_t)dx * (g_clip_y0 - *y0) / dy);
             y = g_clip_y0;
         } else if (oc_out & OC_BOTTOM) {
-            x = (int16_t)(*x0 + (int32_t)dx * (g_clip_y1 - *y0) / dy);
+            x = *x0 + (int32_t)((int64_t)dx * (g_clip_y1 - *y0) / dy);
             y = g_clip_y1;
         } else if (oc_out & OC_RIGHT) {
-            y = (int16_t)(*y0 + (int32_t)dy * (g_clip_x1 - *x0) / dx);
+            y = *y0 + (int32_t)((int64_t)dy * (g_clip_x1 - *x0) / dx);
             x = g_clip_x1;
         } else {
-            y = (int16_t)(*y0 + (int32_t)dy * (g_clip_x0 - *x0) / dx);
+            y = *y0 + (int32_t)((int64_t)dy * (g_clip_x0 - *x0) / dx);
             x = g_clip_x0;
         }
 
@@ -535,7 +560,7 @@ static bool clip_line(int16_t *x0, int16_t *y0, int16_t *x1, int16_t *y1) {
  * BRESENHAM LINE — with dash pattern support
  * ══════════════════════════════════════════════════════════════════ */
 
-void draw_line(int16_t x0, int16_t y0, int16_t x1, int16_t y1) {
+static void draw_segment(int32_t x0, int32_t y0, int32_t x1, int32_t y1) {
     if (!draw_ready()) return;
     if (!clip_line(&x0, &y0, &x1, &y1)) return;
 
@@ -564,16 +589,25 @@ void draw_line(int16_t x0, int16_t y0, int16_t x1, int16_t y1) {
     mark_dirty(dy_min, dy_max);
 }
 
+void draw_line(int16_t x0, int16_t y0, int16_t x1, int16_t y1) {
+    draw_segment(x0, y0, x1, y1);
+}
+
 /* ══════════════════════════════════════════════════════════════════
  * RECTANGLE
  * ══════════════════════════════════════════════════════════════════ */
 
 void draw_rect(int16_t x, int16_t y, int16_t w, int16_t h, bool fill) {
-    if (w <= 0 || h <= 0) return;
+    if (!draw_ready() || w <= 0 || h <= 0) return;
     if (fill) {
-        for (int16_t row = 0; row < h; row++)
-            fill_span(x, y + row, w);
-        mark_dirty(y, (int16_t)(y + h - 1));
+        int32_t top = y, bottom = (int32_t)y + h - 1;
+        if (top < g_clip_y0) top = g_clip_y0;
+        if (bottom > g_clip_y1) bottom = g_clip_y1;
+        if (top > bottom || x > g_clip_x1 || (int32_t)x + w <= g_clip_x0 ||
+            g_clip_x0 > g_clip_x1) return;
+        for (int32_t row = top; row <= bottom; row++)
+            fill_span(x, row, w);
+        mark_dirty((int16_t)top, (int16_t)bottom);
     } else {
         draw_hline(x, y, w);
         draw_hline(x, (int16_t)(y + h - 1), w);
@@ -598,10 +632,10 @@ void draw_rounded_rect(int16_t x, int16_t y, int16_t w, int16_t h,
     if (r > h / 2) r = h / 2;
 
     /* Corner centers */
-    int16_t cx_tl = x + r,         cy_tl = y + r;          /* top-left */
-    int16_t cx_tr = x + w - 1 - r, cy_tr = y + r;          /* top-right */
-    int16_t cx_bl = x + r,         cy_bl = y + h - 1 - r;  /* bottom-left */
-    int16_t cx_br = x + w - 1 - r, cy_br = y + h - 1 - r;  /* bottom-right */
+    int32_t cx_tl = x + r,         cy_tl = y + r;          /* top-left */
+    int32_t cx_tr = x + w - 1 - r, cy_tr = y + r;          /* top-right */
+    int32_t cx_bl = x + r,         cy_bl = y + h - 1 - r;  /* bottom-left */
+    int32_t cx_br = x + w - 1 - r, cy_br = y + h - 1 - r;  /* bottom-right */
 
     if (fill) {
         /* Fill: horizontal spans for the rounded shape */
@@ -623,9 +657,9 @@ void draw_rounded_rect(int16_t x, int16_t y, int16_t w, int16_t h,
             }
         }
         /* Middle rectangular section (between top and bottom curves) */
-        for (int16_t row = cy_tl + 1; row < cy_bl; row++)
+        for (int32_t row = cy_tl + 1; row < cy_bl; row++)
             fill_span(x, row, w);
-        mark_dirty(y, (int16_t)(y + h - 1));
+        mark_dirty_i32(y, (int32_t)y + h - 1);
     } else {
         /* Outline: quarter-arcs at corners + straight edges between */
         int16_t px = r, py = 0;
@@ -666,7 +700,7 @@ void draw_rounded_rect(int16_t x, int16_t y, int16_t w, int16_t h,
 void draw_circle(int16_t cx, int16_t cy, int16_t r, bool fill) {
     if (r <= 0) return;
     int16_t x = r, y = 0;
-    int16_t d = 1 - r;
+    int32_t d = 1 - r;
 
     while (x >= y) {
         if (fill) {
@@ -784,7 +818,7 @@ void draw_arc(int16_t cx, int16_t cy, int16_t r,
               int16_t start_deg, int16_t end_deg) {
     if (r <= 0) return;
     int16_t x = r, y = 0;
-    int16_t d = 1 - r;
+    int32_t d = 1 - r;
 
     while (x >= y) {
         arc_pixel(cx, cy,  x,  y, start_deg, end_deg);
@@ -848,7 +882,7 @@ void draw_flood_fill(int16_t x, int16_t y, uint8_t border_color) {
                g_fb[py * g_pitch + (lx - 1)] != fill)
             lx--;
 
-        int16_t rx = lx;
+        int32_t rx = lx;
         bool above_started = false;
         bool below_started = false;
 
@@ -902,11 +936,11 @@ void draw_flood_fill(int16_t x, int16_t y, uint8_t border_color) {
                          : (g_fill_pattern == 11) ? user_pattern
                              : NULL;
         if (pat) {
-            for (int16_t py = dirty_y0; py <= dirty_y1; py++) {
+            for (int32_t py = dirty_y0; py <= dirty_y1; py++) {
                 uint8_t pat_row = pat[py & 7];
                 uint8_t *row = &g_fb[py * g_pitch];
                 int16_t x0 = g_clip_x0, x1 = g_clip_x1;
-                for (int16_t px = x0; px <= x1; px++) {
+                for (int32_t px = x0; px <= x1; px++) {
                     if (flood_mark_get(px, py)) {
                         if (!(pat_row & (0x80 >> (px & 7)))) {
                             row[px] = g_fill_color;
@@ -917,8 +951,8 @@ void draw_flood_fill(int16_t x, int16_t y, uint8_t border_color) {
             }
         }
     } else {
-        for (int16_t py = dirty_y0; py <= dirty_y1; py++) {
-            for (int16_t px = g_clip_x0; px <= g_clip_x1; px++) {
+        for (int32_t py = dirty_y0; py <= dirty_y1; py++) {
+            for (int32_t px = g_clip_x0; px <= g_clip_x1; px++) {
                 if (flood_mark_get(px, py))
                     flood_mark_clear(px, py);
             }
@@ -1002,8 +1036,10 @@ void draw_bezier(int16_t x0, int16_t y0, int16_t x1, int16_t y1,
  * RASTER / REGION OPERATIONS
  * ══════════════════════════════════════════════════════════════════ */
 
-void draw_copy_rect(int16_t sx, int16_t sy, int16_t dx, int16_t dy,
-                    int16_t w, int16_t h) {
+void draw_copy_rect(int16_t src_x, int16_t src_y, int16_t dst_x, int16_t dst_y,
+                    int16_t width, int16_t height) {
+    int32_t sx = src_x, sy = src_y, dx = dst_x, dy = dst_y;
+    int32_t w = width, h = height;
     if (w <= 0 || h <= 0 || !draw_ready()) return;
     /* Clamp to framebuffer */
     if (sx < 0) { w += sx; dx -= sx; sx = 0; }
@@ -1035,18 +1071,18 @@ void draw_save_region(int16_t x, int16_t y, int16_t w, int16_t h,
     int16_t src_y = y;
     int16_t copy_w = w;
     int16_t copy_h = h;
-    int16_t dst_x_off = 0;
-    int16_t dst_y_off = 0;
+    int32_t dst_x_off = 0;
+    int32_t dst_y_off = 0;
     int16_t src_stride = w;
 
     if (!draw_ready() || !dest || w <= 0 || h <= 0) return;
     if (src_x < 0) {
-        dst_x_off = (int16_t)(-src_x);
+        dst_x_off = -(int32_t)src_x;
         copy_w += src_x;
         src_x = 0;
     }
     if (src_y < 0) {
-        dst_y_off = (int16_t)(-src_y);
+        dst_y_off = -(int32_t)src_y;
         copy_h += src_y;
         src_y = 0;
     }
@@ -1115,34 +1151,26 @@ uint8_t draw_get_pixel(int16_t x, int16_t y) {
 void draw_text(int16_t x, int16_t y, const char *str, int len,
                const uint8_t *font, uint8_t font_height,
                uint8_t fg, uint8_t bg) {
-    if (!draw_ready() || !font || !str || len <= 0) return;
+    if (!draw_ready() || !font || !font_height || !str || len <= 0) return;
 
     uint8_t font_width = 8;  /* all our fonts are 8px wide max */
 
-    for (int ci = 0; ci < len; ci++) {
+    if (y + font_height <= g_clip_y0 || y > g_clip_y1 || x > g_clip_x1 ||
+        g_clip_x0 > g_clip_x1 || g_clip_y0 > g_clip_y1) return;
+    int32_t cx = x;
+    for (int ci = 0; ci < len && cx <= g_clip_x1; ci++, cx += font_width) {
+        if (cx + font_width <= g_clip_x0) continue;
         uint8_t ch = (uint8_t)str[ci];
-        int16_t cx = x + ci * font_width;
-
-        /* Quick reject: entire glyph off-screen */
-        if (cx + font_width <= g_clip_x0 || cx > g_clip_x1) continue;
-        if (y + font_height <= g_clip_y0 || y > g_clip_y1) return;
 
         for (uint8_t gl = 0; gl < font_height; gl++) {
-            int16_t py = y + gl;
+            int32_t py = (int32_t)y + gl;
             if (py < g_clip_y0 || py > g_clip_y1) continue;
 
-            uint8_t bits;
-            if (font_height <= 8) {
-                /* 7-bit-wide character ROM: 7 columns, 8 rows, indexed (ch<<3)|line */
-                bits = font[((uint16_t)ch << 3) | gl];
-            } else {
-                /* CP437-style: 8-bit, N rows, ch*height+line */
-                bits = font[(uint16_t)ch * font_height + gl];
-            }
+            uint8_t bits = font[(size_t)ch * font_height + gl];
 
             uint8_t *row = &g_fb[py * g_pitch];
             for (int bit = 0; bit < 8; bit++) {
-                int16_t px = cx + bit;
+                int32_t px = cx + bit;
                 if (px < g_clip_x0 || px > g_clip_x1) continue;
 
                 bool on;
@@ -1158,7 +1186,7 @@ void draw_text(int16_t x, int16_t y, const char *str, int len,
             }
         }
     }
-    mark_dirty(y, (int16_t)(y + font_height - 1));
+    mark_dirty_i32(y, (int32_t)y + font_height - 1);
 }
 
 /* ══════════════════════════════════════════════════════════════════
@@ -1218,7 +1246,7 @@ void draw_polygon(const int16_t *points, int n, bool fill) {
             return;
     }
 
-    for (int16_t y = y_min; y <= y_max; y++) {
+    for (int32_t y = y_min; y <= y_max; y++) {
         int num_ints = 0;
 
         for (int i = 0; i < n; i++) {
@@ -1233,7 +1261,7 @@ void draw_polygon(const int16_t *points, int n, bool fill) {
             /* Compute X intersection using integer math */
             int16_t x0 = points[i * 2];
             int16_t x1 = points[j * 2];
-            int16_t xi = x0 + (int32_t)(y - y0) * (x1 - x0) / (y1 - y0);
+            int16_t xi = (int16_t)(x0 + (int64_t)(y - y0) * (x1 - x0) / (y1 - y0));
             x_ints[num_ints++] = xi;
         }
 
@@ -1268,21 +1296,19 @@ void draw_polygon(const int16_t *points, int n, bool fill) {
  * PIE SLICE — arc sector with two radii to center
  * ══════════════════════════════════════════════════════════════════ */
 
-/* FPU-accelerated sin/cos. Returns values scaled by 1024 for
- * compatibility with circle_point/ellipse_point callers. */
+/* Sine and cosine scaled by 1024 for sector radii. */
 static void sincos_deg(int16_t deg, int16_t *out_s, int16_t *out_c) {
     float rad = (float)deg * (M_PI / 180.0f);
     *out_s = (int16_t)(sinf(rad) * 1024.0f);
     *out_c = (int16_t)(cosf(rad) * 1024.0f);
 }
 
-/* Helper: compute point on circle at given angle (degrees) */
-static void circle_point(int16_t cx, int16_t cy, int16_t r,
-                          int16_t deg, int16_t *ox, int16_t *oy) {
+/* Keep the end of a radius wide until the line is clipped. */
+static void draw_radius(int16_t cx, int16_t cy, int16_t rx, int16_t ry,
+                        int16_t deg) {
     int16_t s, c;
     sincos_deg(deg, &s, &c);
-    *ox = cx + (int16_t)((int32_t)r * c / 1024);
-    *oy = cy - (int16_t)((int32_t)r * s / 1024);
+    draw_segment(cx, cy, cx + (int32_t)rx * c / 1024, cy - (int32_t)ry * s / 1024);
 }
 
 void draw_pie(int16_t cx, int16_t cy, int16_t r,
@@ -1293,11 +1319,8 @@ void draw_pie(int16_t cx, int16_t cy, int16_t r,
     draw_arc(cx, cy, r, start_deg, end_deg);
 
     /* Draw two radii from center to arc endpoints */
-    int16_t sx, sy, ex, ey;
-    circle_point(cx, cy, r, start_deg, &sx, &sy);
-    circle_point(cx, cy, r, end_deg, &ex, &ey);
-    draw_line(cx, cy, sx, sy);
-    draw_line(cx, cy, ex, ey);
+    draw_radius(cx, cy, r, r, start_deg);
+    draw_radius(cx, cy, r, r, end_deg);
 
     /* Scanline-based sector fill (replaces flood fill which leaks
      * through pixel gaps in the arc+radii boundary).
@@ -1307,7 +1330,7 @@ void draw_pie(int16_t cx, int16_t cy, int16_t r,
         int32_t r2 = (int32_t)r * r;
         int16_t y0 = (cy - r < g_clip_y0) ? g_clip_y0 : cy - r;
         int16_t y1 = (cy + r > g_clip_y1) ? g_clip_y1 : cy + r;
-        for (int16_t py = y0; py <= y1; py++) {
+        for (int32_t py = y0; py <= y1; py++) {
             int32_t dy = py - cy;
             int32_t dx_max2 = r2 - dy * dy;
             if (dx_max2 < 0) continue;
@@ -1315,7 +1338,7 @@ void draw_pie(int16_t cx, int16_t cy, int16_t r,
             int16_t dx_max = (int16_t)sqrtf((float)dx_max2);
             int16_t x0 = (cx - dx_max < g_clip_x0) ? g_clip_x0 : cx - dx_max;
             int16_t x1 = (cx + dx_max > g_clip_x1) ? g_clip_x1 : cx + dx_max;
-            for (int16_t px = x0; px <= x1; px++) {
+            for (int32_t px = x0; px <= x1; px++) {
                 int16_t ddx = px - cx, ddy = py - cy;
                 if ((int32_t)ddx * ddx + (int32_t)ddy * ddy > r2) continue;
                 int16_t a = pixel_angle(ddx, -ddy);
@@ -1389,14 +1412,6 @@ void draw_elliptical_arc(int16_t cx, int16_t cy, int16_t rx, int16_t ry,
  * Uses FPU sincos_deg for endpoint computation.
  * ══════════════════════════════════════════════════════════════════ */
 
-static void ellipse_point(int16_t cx, int16_t cy, int16_t rx, int16_t ry,
-                           int16_t deg, int16_t *ox, int16_t *oy) {
-    int16_t s, c;
-    sincos_deg(deg, &s, &c);
-    *ox = cx + (int16_t)((int32_t)rx * c / 1024);
-    *oy = cy - (int16_t)((int32_t)ry * s / 1024);
-}
-
 void draw_elliptical_pie(int16_t cx, int16_t cy, int16_t rx, int16_t ry,
                           int16_t start_deg, int16_t end_deg, bool fill) {
     if (rx <= 0 || ry <= 0) return;
@@ -1405,11 +1420,8 @@ void draw_elliptical_pie(int16_t cx, int16_t cy, int16_t rx, int16_t ry,
     draw_elliptical_arc(cx, cy, rx, ry, start_deg, end_deg);
 
     /* Draw two radii from center to arc endpoints */
-    int16_t sx, sy, ex, ey;
-    ellipse_point(cx, cy, rx, ry, start_deg, &sx, &sy);
-    ellipse_point(cx, cy, rx, ry, end_deg, &ex, &ey);
-    draw_line(cx, cy, sx, sy);
-    draw_line(cx, cy, ex, ey);
+    draw_radius(cx, cy, rx, ry, start_deg);
+    draw_radius(cx, cy, rx, ry, end_deg);
 
     /* Scanline-based sector fill for elliptical pie. */
     if (fill) {
@@ -1417,7 +1429,7 @@ void draw_elliptical_pie(int16_t cx, int16_t cy, int16_t rx, int16_t ry,
         int64_t ry2 = (int64_t)ry * ry;
         int16_t y0 = (cy - ry < g_clip_y0) ? g_clip_y0 : cy - ry;
         int16_t y1 = (cy + ry > g_clip_y1) ? g_clip_y1 : cy + ry;
-        for (int16_t py = y0; py <= y1; py++) {
+        for (int32_t py = y0; py <= y1; py++) {
             int64_t dy = py - cy;
             /* Ellipse equation: dx²/rx² + dy²/ry² <= 1
              * → dx² <= rx²(1 - dy²/ry²) = rx²(ry² - dy²)/ry² */
@@ -1427,7 +1439,7 @@ void draw_elliptical_pie(int16_t cx, int16_t cy, int16_t rx, int16_t ry,
             int16_t dx_max = (int16_t)sqrtf((float)dx_max2);
             int16_t x0 = (cx - dx_max < g_clip_x0) ? g_clip_x0 : cx - dx_max;
             int16_t x1 = (cx + dx_max > g_clip_x1) ? g_clip_x1 : cx + dx_max;
-            for (int16_t px = x0; px <= x1; px++) {
+            for (int32_t px = x0; px <= x1; px++) {
                 int64_t ddx = px - cx, ddy = py - cy;
                 /* Check inside ellipse */
                 if (ddx * ddx * ry2 + ddy * ddy * rx2 > rx2 * ry2)
@@ -1459,25 +1471,24 @@ void draw_thick_line(int16_t x0, int16_t y0, int16_t x1, int16_t y1) {
     }
     if (!draw_ready()) return;
 
-    int16_t dx_axis = x1 - x0, dy_axis = y1 - y0;
     int16_t t = g_line_thickness;
     int16_t half = t / 2;
 
-    if (dx_axis == 0) {
+    if (x0 == x1) {
         /* Vertical: t parallel verticals (cheaper than brush stamping). */
         for (int16_t i = -half; i < t - half; i++)
-            draw_line((int16_t)(x0 + i), y0, (int16_t)(x1 + i), y1);
+            draw_segment(x0 + i, y0, x1 + i, y1);
         return;
     }
-    if (dy_axis == 0) {
+    if (y0 == y1) {
         /* Horizontal: t parallel horizontals. */
         for (int16_t i = -half; i < t - half; i++)
-            draw_line(x0, (int16_t)(y0 + i), x1, (int16_t)(y1 + i));
+            draw_segment(x0, y0 + i, x1, y1 + i);
         return;
     }
 
     /* Diagonal: brush-stamp Bresenham. */
-    int16_t cx0 = x0, cy0 = y0, cx1 = x1, cy1 = y1;
+    int32_t cx0 = x0, cy0 = y0, cx1 = x1, cy1 = y1;
     if (!clip_line(&cx0, &cy0, &cx1, &cy1)) return;
     int dx = abs(cx1 - cx0);
     int dy = -abs(cy1 - cy0);
@@ -1490,11 +1501,11 @@ void draw_thick_line(int16_t x0, int16_t y0, int16_t x1, int16_t y1) {
     for (;;) {
         for (int16_t by = -half; by < t - half; by++)
             for (int16_t bx = -half; bx < t - half; bx++)
-                put_pixel((int16_t)(cx0 + bx), (int16_t)(cy0 + by));
+                put_pixel(cx0 + bx, cy0 + by);
         if (cx0 == cx1 && cy0 == cy1) break;
         int e2 = 2 * err;
-        if (e2 >= dy) { err += dy; cx0 = (int16_t)(cx0 + sx); }
-        if (e2 <= dx) { err += dx; cy0 = (int16_t)(cy0 + sy); }
+        if (e2 >= dy) { err += dy; cx0 += sx; }
+        if (e2 <= dx) { err += dx; cy0 += sy; }
     }
     mark_dirty_i32((int32_t)y_min - half, (int32_t)y_max + (t - half));
 }

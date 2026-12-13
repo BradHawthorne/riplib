@@ -12,6 +12,7 @@
 #include "rip_internal.h"
 #include "drawing.h"
 
+#include <errno.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -241,6 +242,11 @@ int rip_expand_variables(rip_state_t *s,
     int o = 0;
     int i = 0;
 
+    if (!out || max_out <= 0) return 0;
+    if (!s || !in || in_len < 0) {
+        out[0] = '\0';
+        return 0;
+    }
     while (i < in_len && o < max_out - 1) {
         if (in[i] != '$') {
             out[o++] = in[i++];
@@ -883,9 +889,23 @@ static char *rip_expr_operand(char *p) {
     return p;
 }
 
+/* Keep decimal comparisons consistent on hosts with 32- or 64-bit long.
+ * The shipped IF syntax also uses quoted numeric operands. */
+static bool rip_expr_number(char *operand, long *value) {
+    char *end;
+    char *p = rip_expr_operand(operand);
+    errno = 0;
+    *value = strtol(p, &end, 10);
+    return end != p && !*end && errno != ERANGE &&
+           *value >= INT32_MIN && *value <= INT32_MAX;
+}
+
 bool rip_eval_if_expr(rip_state_t *s, const char *expr) {
-    char expanded[128];
-    rip_expand_variables(s, expr, (int)strlen(expr), expanded, sizeof(expanded));
+    char expanded[129];  /* One extra byte distinguishes 127 from truncation. */
+    long a, b;
+    if (!s || !expr) return false;
+    if (rip_expand_variables(s, expr, (int)strlen(expr), expanded, sizeof(expanded)) >= 128)
+        return false;
 
     /* Check 2-char operators (!=, >=, <=) before 1-char (=, >, <) so
      * that "5>=5" is parsed as ">=" rather than splitting on '='. */
@@ -897,12 +917,12 @@ bool rip_eval_if_expr(rip_state_t *s, const char *expr) {
     op = strstr(expanded, ">=");
     if (op) {
         *op = '\0';
-        return atoi(expanded) >= atoi(op + 2);
+        return rip_expr_number(expanded, &a) && rip_expr_number(op + 2, &b) && a >= b;
     }
     op = strstr(expanded, "<=");
     if (op) {
         *op = '\0';
-        return atoi(expanded) <= atoi(op + 2);
+        return rip_expr_number(expanded, &a) && rip_expr_number(op + 2, &b) && a <= b;
     }
     op = strchr(expanded, '=');
     if (op) {
@@ -912,12 +932,12 @@ bool rip_eval_if_expr(rip_state_t *s, const char *expr) {
     op = strchr(expanded, '>');
     if (op) {
         *op = '\0';
-        return atoi(expanded) > atoi(op + 1);
+        return rip_expr_number(expanded, &a) && rip_expr_number(op + 1, &b) && a > b;
     }
     op = strchr(expanded, '<');
     if (op) {
         *op = '\0';
-        return atoi(expanded) < atoi(op + 1);
+        return rip_expr_number(expanded, &a) && rip_expr_number(op + 1, &b) && a < b;
     }
 
     /* Boolean: non-empty and not literal "0" */

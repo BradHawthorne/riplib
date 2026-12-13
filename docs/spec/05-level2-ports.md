@@ -361,7 +361,7 @@ RGB565 for the hardware palette:
      Arguments:    x:2 y:2 w:2 h:2 color1:2 color2:2 vertical:2
      Format:       !|28<x><y><w><h><c1><c2><vert>|
 
-Fills a rectangle with a linear gradient between two colors.
+Fills a rectangle with a linear or radial gradient between two colors.
 
      Parameter   Width   Range   Description
      ---------   -----   -----   -----------
@@ -369,11 +369,13 @@ Fills a rectangle with a linear gradient between two colors.
      w,h         2,2     size    Width and height
      color1      2       0-255   Start color (palette index)
      color2      2       0-255   End color (palette index)
-     vertical    2       0-1     0=horizontal, 1=vertical
+     vertical    2       0-2     0=horizontal, 1=vertical, 2=radial
 
-Gradient interpolation is per-scanline (horizontal) or
-per-column (vertical), linearly blending RGB332 channels
-between color1 and color2.
+Horizontal fills vary by column and vertical fills vary by row.
+Mode 2 is the RIPlib 3.2 protocol extension. It interpolates RGB332
+channels by squared distance from the center. Gradient and alpha
+fills skip invisible work while keeping the original interpolation
+and dither positions. A zero width or height draws nothing.
 
 
 ---------------------------------------------------------------------
@@ -425,7 +427,12 @@ Renders a basic window frame at the specified position.
      Arguments:    x:2 y:2 w:2 h:2 min:2 max:2 pos:2 page:2
      Format:       !|23<x><y><w><h><min><max><pos><page>|
 
-Draws a scrollbar widget with track, thumb, and border.
+Draws a scrollbar widget with track, thumb, and border. The position
+is clamped to the supplied range. The thumb is at least eight device
+pixels high where space permits and never taller than the track.
+If max <= min, only the track and border are drawn. Empty widgets
+draw nothing. Titles fit within the window or dialog. A dialog
+retains its two-pixel drop shadow.
 
      Parameter   Width   Range   Description
      ---------   -----   -----   -----------

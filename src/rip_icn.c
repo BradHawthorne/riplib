@@ -48,9 +48,16 @@ bool rip_icn_measure(const uint8_t *data, int size,
 bool rip_icn_parse(const uint8_t *data, int size,
                    uint8_t *out_pixels,
                    uint16_t *out_w, uint16_t *out_h) {
+    return rip_icn_parse_sized(data, size, out_pixels, SIZE_MAX, out_w, out_h);
+}
+
+bool rip_icn_parse_sized(const uint8_t *data, int size,
+                         uint8_t *out_pixels, size_t capacity,
+                         uint16_t *out_w, uint16_t *out_h) {
     uint16_t w;
     uint16_t h;
-    if (!out_pixels || !rip_icn_measure(data, size, &w, &h))
+    if (!out_pixels || !out_w || !out_h || !rip_icn_measure(data, size, &w, &h) ||
+        (size_t)w * h > capacity)
         return false;
 
     *out_w = w;

@@ -53,6 +53,13 @@ session. (RIPlib chooses cache-first deliberately; see
 `11-dll-deviations.md` §DEV.2 for the rationale and the contrast with
 a flash-first order.)
 
+The RIPlib upload API accepts a filename of up to 15 bytes followed
+by up to 128 KiB of file data. Excess data invalidates the whole
+upload. Ending it leaves existing icons unchanged. The next upload
+starts with a fresh byte count. An icon must have a nonempty base
+name. Variable-expanded asset requests check both the original and
+expanded field against a 127-byte limit before name normalization.
+
 Filename matching:
      - Case-insensitive comparison
      - Extension stripped before matching (.BMP, .ICN removed)
@@ -130,23 +137,11 @@ RIPlib supports a subset of the Windows BMP format for icon data:
           - a pixel offset at or past the end of the buffer, or a
             pixel array that would run past it
 
-     The decoder reads the bit count and compression fields at their
-     BITMAPINFOHEADER offsets and does NOT inspect the DIB header
-     size, which has two consequences worth stating plainly:
-
-          - BITMAPV4/V5 headers are not rejected.  Those layouts keep
-            the bit count and compression fields at the same offsets,
-            so a V4 or V5 file carrying 4bpp or 8bpp BI_RGB data
-            decodes normally.  The extra colour-space fields are
-            ignored, which for indexed data changes nothing.
-
-          - OS/2 BITMAPCOREHEADER files are rejected, but as a
-            side-effect rather than by a check.  That layout puts
-            16-bit width and height at offsets 18 and 20 and the bit
-            count at 24, so the fields read at 28 and 30 are not the
-            ones intended and effectively always fail the bit-count
-            or range tests.  Do not rely on this as a validated
-            refusal.
+     The declared DIB must be at least 40 bytes and fit entirely
+     between the 14-byte file header and the pixel array. Larger
+     compatible V4/V5 headers are accepted. Extra color-space
+     fields are ignored. A shorter OS/2 BITMAPCOREHEADER or a
+     pixel offset inside either header fails this check.
 
 BMP header fields used:
 
@@ -154,6 +149,7 @@ BMP header fields used:
      ------   ----   -----
      0-1      2      Magic ('BM')
      10-13    4      Pixel data offset (LE dword)
+     14-17    4      DIB header length (LE dword)
      18-21    4      Width (signed LE dword)
      22-25    4      Height (signed LE dword, negative=top-down)
      28-29    2      Bits per pixel (4 or 8)
@@ -181,6 +177,12 @@ Output is always top-down regardless of input orientation.
 
 The ICN format is the Borland BGI putimage binary format. It
 stores images as interleaved EGA bitplanes.
+
+Call rip_icn_measure to validate all source rows and obtain dimensions
+in the range 1..640 by 1..400. Supply rip_icn_parse_sized with at
+least width * height destination bytes. A short destination leaves
+the pixels and both output dimensions unchanged. The legacy
+rip_icn_parse function cannot check the destination size.
 
 Header (6 bytes minimum):
 
@@ -311,8 +313,10 @@ PSRAM arena. The arena is a simple bump allocator:
      } psram_arena_t;
 
      void *psram_arena_alloc(arena, size)
-          Bump-allocate with 32-byte alignment.
-          Returns NULL if insufficient space.
+          Round each allocation size up to a multiple of 32 bytes.
+          The base address determines absolute alignment. A size
+          overflow, invalid cursor or insufficient space returns
+          NULL without advancing the cursor.
 
      void psram_arena_reset(arena)
           Reset used to 0 (frees all allocations).

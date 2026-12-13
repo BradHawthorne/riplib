@@ -5,6 +5,24 @@ All notable changes to RIPlib are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Drop oversized commands, host actions, query replies and file uploads
+  before a shortened value can reach the host or replace a cached icon.
+  Resume at the next unescaped command boundary after a framing error.
+- Validate signed 32-bit numeric conditions, image headers, allocation
+  arithmetic and Level 2 arguments before using their values.
+- Preserve row padding and short-font strides. Clip drawing across the
+  signed coordinate range, bound gradient and alpha work to visible
+  pixels, and keep widget interiors within their declared boxes.
+
+### Added
+
+- `rip_icn_parse_sized` checks the destination capacity before decoding
+  an icon. The existing `rip_icn_parse` API remains available.
+
 ## [3.0.0] — 2026-12-12
 
 RIPlib 3.0.0 corrects commands that had different meanings in 2.0.1.

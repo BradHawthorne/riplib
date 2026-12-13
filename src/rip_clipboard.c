@@ -168,13 +168,18 @@ bool rip_cache_clipboard_as_icon(rip_state_t *s,
     uint8_t *pixels;
 
     if (!s || !s->clipboard.valid || !s->clipboard.data ||
-        !rip_filename_is_safe(name, name_len))
+        !rip_filename_is_safe(name, name_len) || name[0] == '.')
         return false;
 
-    bytes = (size_t)(uint16_t)s->clipboard.width *
-            (size_t)(uint16_t)s->clipboard.height;
-    if (bytes == 0 || bytes > RIP_CLIPBOARD_MAX)
+    /* The expanded clipboard can exceed the runtime icon dimensions.
+     * Check all cache refusal paths before consuming session arena space. */
+    if (s->clipboard.width <= 0 || s->clipboard.width > 640 ||
+        s->clipboard.height <= 0 || s->clipboard.height > 400)
         return false;
+    if (rip_icon_cache_count(&s->icon_state) >= RIP_ICON_CACHE_MAX &&
+        !rip_icon_cache_has_runtime(&s->icon_state, name, name_len))
+        return false;
+    bytes = (size_t)s->clipboard.width * (size_t)s->clipboard.height;
 
     pixels = (uint8_t *)psram_arena_alloc(&s->psram_arena, (uint32_t)bytes);
     if (!pixels)
@@ -200,7 +205,8 @@ bool rip_save_clipboard_slot(rip_state_t *s, uint16_t slot) {
     char slot_name[RIP_ICON_NAME_MAX + 1];
 
     if (!s || slot >= RIP_ICON_SLOT_MAX ||
-        !s->clipboard.valid || !s->clipboard.data)
+        !s->clipboard.valid || !s->clipboard.data ||
+        s->clipboard.width <= 0 || s->clipboard.height <= 0)
         return false;
 
     bytes = (size_t)(uint16_t)s->clipboard.width *

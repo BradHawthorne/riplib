@@ -74,8 +74,11 @@ void ripscrip2_init(ripscrip2_state_t *s);
  * params  — MegaNum-decoded parameters (mega2 pairs, for backward compat)
  * param_count — number of decoded params
  *
- * Port commands (P, p, s, C, F) parse raw directly for 1-digit and 4-digit
- * MegaNum fields.  All other commands continue to use the params array. */
+ * A nonzero length/count requires its corresponding pointer. Decoded
+ * MegaNum pairs fit in 0..4095. Direct calls can use signed offsets down
+ * to -4095 for clipping. Commands consume at most eight decoded pairs.
+ * Ports, style switches, directory and refresh commands parse raw fields.
+ * A session is required for these, clipboard operations and alpha blend. */
 void ripscrip2_execute(ripscrip2_state_t *s, rip_state_t *rs, void *ctx,
                        char cmd,
                        const char *raw, int raw_len,

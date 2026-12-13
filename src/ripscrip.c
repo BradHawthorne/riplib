@@ -801,7 +801,7 @@ static void rip_cache_icn_if_valid(rip_state_t *s, const char *name, int name_le
     size_t pixel_count;
     uint8_t *pixels;
 
-    if (!s || !data || !rip_filename_is_safe(name, name_len))
+    if (!s || !data || !rip_filename_is_safe(name, name_len) || name[0] == '.')
         return;
     if (!rip_icn_measure(data, size, &icn_w, &icn_h))
         return;
@@ -817,7 +817,7 @@ static void rip_cache_icn_if_valid(rip_state_t *s, const char *name, int name_le
     if (!pixels)
         return;
 
-    if (!rip_icn_parse(data, size, pixels, &icn_w, &icn_h))
+    if (!rip_icn_parse_sized(data, size, pixels, pixel_count, &icn_w, &icn_h))
         return;
 
     (void)rip_icon_cache_pixels_replace(&s->icon_state, name, name_len,
@@ -1465,18 +1465,16 @@ static uint16_t rip_line_style_to_pattern(uint8_t style, uint16_t user_pat) {
 static void rip_request_asset_expanded(rip_state_t *s, const char *name,
                                        int name_len) {
     char raw[RIP_USER_VAR_VALUE_MAX * 2 + 2];
-    char expanded[RIP_USER_VAR_VALUE_MAX * 2 + 2];
+    char expanded[sizeof(raw) + 1]; /* detect overflow before name normalization */
     int n;
 
-    if (name_len <= 0)
+    if (name_len <= 0 || name_len >= (int)sizeof(raw))
         return;
-    if (name_len > (int)sizeof(raw) - 1)
-        name_len = (int)sizeof(raw) - 1;
     memcpy(raw, name, (size_t)name_len);
     raw[name_len] = '\0';
 
     n = rip_expand_variables(s, raw, name_len, expanded, (int)sizeof(expanded));
-    if (n <= 0)
+    if (n <= 0 || n >= (int)sizeof(raw))
         return;
     if (rip_filename_is_safe(expanded, n))
         (void)rip_icon_request_file(&s->icon_state, expanded, n);
@@ -1505,7 +1503,7 @@ static bool rip_url_scheme_allowed(const char *u, int len);
  */
 static void rip_set_goto_url(rip_state_t *s, const char *url, int url_len) {
     char raw[RIP_USER_VAR_VALUE_MAX * 2 + 2];
-    char expanded[RIP_USER_VAR_VALUE_MAX * 2 + 2];
+    char expanded[sizeof(s->goto_url) + 1]; /* expose a one-byte overflow */
     int n, i;
 
     if (url_len <= 0)
@@ -1571,7 +1569,8 @@ static bool rip_is_off(const char *p, int n) {
 }
 
 void rip_set_refresh_command(rip_state_t *s, const char *raw, int len) {
-    if (len < 0 || len >= (int)sizeof(s->refresh_command)) return;
+    if (!s || len < 0 || len >= (int)sizeof(s->refresh_command) ||
+        (len && (!raw || memchr(raw, '\0', (size_t)len)))) return;
     if (!len || rip_is_off(raw, len)) {
         s->refresh_command[0] = '\0';
         return;
@@ -2166,13 +2165,19 @@ void rip_file_upload_byte_state(rip_state_t *s, uint8_t b) {
         }
         return;
     }
-    if (s->upload_buf && s->upload_pos < FILE_UPLOAD_MAX)
-        s->upload_buf[s->upload_pos++] = b;
+    if (!s->upload_buf || s->upload_pos < 0) return;
+    if (s->upload_pos >= FILE_UPLOAD_MAX) {
+        /* A valid prefix must never be committed as a complete image or RAF.
+         * Ignore further bytes until end/reset without growing the counter. */
+        s->upload_pos = -1;
+        return;
+    }
+    s->upload_buf[s->upload_pos++] = b;
 }
 
 void rip_file_upload_end_state(rip_state_t *s) {
     if (!s) return;
-    if (!s->upload_buf || s->upload_pos < 4 ||
+    if (!s->upload_buf || s->upload_pos < 4 || s->upload_name_overflow ||
         s->upload_reading_name || s->upload_name_remaining != 0) {
         rip_upload_reset(s);
         return;
@@ -2232,8 +2237,7 @@ void rip_file_upload_end_state(rip_state_t *s) {
     }
 #endif /* RIPLIB_HAS_RAF */
 
-    if (s->upload_name_overflow ||
-        !rip_filename_is_safe(s->upload_name, s->upload_name_len)) {
+    if (!rip_filename_is_safe(s->upload_name, s->upload_name_len)) {
         rip_upload_reset(s);
         return;
     }
@@ -2372,7 +2376,7 @@ static void preproc_finalize_directive(rip_state_t *s, void *ctx) {
          * -- which is what this did -- silently deleted every lowercase
          * <<if>> in '|1M' host-command text and any <<foo>> a scene put in
          * display text.  D-26. */
-        preproc_emit_verbatim(s, ctx);
+        if (!s->preproc_suppress) preproc_emit_verbatim(s, ctx);
     }
 
     s->preproc_len = 0;
@@ -3061,7 +3065,9 @@ static bool rip_query_echo_name(const char *name, int len) {
 static int rip_query_expand(rip_state_t *s,const char *text,int len,char *out,int cap) {
     int n=0, depth=0;
     bool active[17]={true}, branch[16]={false};
-    for (int i=0;i<len && n<cap;++i) {
+    /* A reply is one host action. Even when exactly full, finish checking
+     * the template and never transmit a truncated prefix. */
+    for (int i=0;i<len;++i) {
         if(i+1<len && text[i]=='<' && text[i+1]=='<') {
             int end=i+2;
             while(end+1<len && !(text[end]=='>' && text[end+1]=='>')) ++end;
@@ -3100,12 +3106,13 @@ static int rip_query_expand(rip_state_t *s,const char *text,int len,char *out,in
                 bool unfinished = memchr(text+i+1, '(', (size_t)width-2) != NULL &&
                                   text[end-1] != ')';
                 if (!literal || unfinished || rip_query_echo_name(text+i+1, width-2)) {
-                    if(got>cap-n) got=cap-n;
+                    if(got<0 || got>cap-n) return 0;
                     memcpy(out+n,value,(size_t)got); n+=got;
                 }
                 i=end; continue;
             }
         }
+        if(n>=cap) return 0;
         if(text[i]=='\\' && i+1<len) { out[n++]=text[++i]; continue; }
         if(text[i]=='^' && i+1<len) {
             unsigned char ch=(unsigned char)text[++i];
@@ -3229,7 +3236,9 @@ bool rip_trigger_query(rip_state_t *s, uint8_t mode, uint8_t slot) {
 static void rip_define_query(rip_state_t *s, unsigned mode, unsigned slot,
                              const char *text, int len) {
     rip_query_slot_t *q;
-    if (len<=0 || len>=(int)sizeof(s->cmd_buf)) return;
+    /* Deferred queries are stored as strings. Raw NUL would change what
+     * is sent on activation. Caret notation still encodes control bytes. */
+    if (len<=0 || len>=(int)sizeof(s->cmd_buf) || memchr(text,0,(size_t)len)) return;
     if (mode==0) { rip_send_query(s,text,len); return; }
     q=rip_query_slot(s,mode,slot);
     if (!q) return;
@@ -3286,8 +3295,9 @@ static void rip_execute_service(rip_state_t *s) {
              * payloads the corpus sends, which settles the encoding.  RIPlib
              * read the URL from offset 0 and so would have folded those eight
              * reserved digits into the front of the URL.  See D-16. */
-            rip_set_goto_url(s, p + RIP_GOTOURL_RESERVED,
-                             len - RIP_GOTOURL_RESERVED);
+            if (len > RIP_GOTOURL_RESERVED)
+                rip_set_goto_url(s, p + RIP_GOTOURL_RESERVED,
+                                 len - RIP_GOTOURL_RESERVED);
             break;
 
         case 'U': /* RIP_BeginEncodedStream — type:2 length:4
@@ -3320,7 +3330,13 @@ static void rip_execute_service(rip_state_t *s) {
 
         case 'D': /* RIP_HOST_COMMAND -- res:4 text:string */
             if (len >= 4) {
-                int n=unescape_text(p+4,len-4,s->host_command,sizeof(s->host_command)-1);
+                /* Decode one byte past the usable length before changing
+                 * either the last valid command or the host's state. */
+                char decoded[sizeof(s->host_command)];
+                int n = unescape_text(p + 4, len - 4, decoded, (int)sizeof(decoded));
+                if (n >= (int)sizeof(decoded) || memchr(decoded, '\0', (size_t)n))
+                    break;
+                memcpy(s->host_command, decoded, (size_t)n);
                 s->host_command[n]='\0';
                 /* Driver 0x024AF4 delegates to its host-command engine.
                  * Keep expressions intact for the embedder's corresponding engine. */
@@ -3679,7 +3695,9 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
              * (0xCF2B, 0xD04B, 0xD1CA). A plain click still sends text. */
             if (len > 17 && s->num_mouse_regions < RIP_MAX_MOUSE_REGIONS) {
                 unsigned hotkey = (unsigned)mega2(p + 12);
-                if (hotkey > 255) break;
+                int tlen = len - 17;
+                if (hotkey > 255 || tlen >= (int)sizeof(s->mouse_regions[0].text) ||
+                    memchr(p + 17, 0, (size_t)tlen)) break;
                 rip_mouse_region_t *r = &s->mouse_regions[s->num_mouse_regions];
                 r->x0 = mega2(p + 2);  r->y0 = scale_y(mega2(p + 4));
                 r->x1 = mega2(p + 6);  r->y1 = scale_y1(mega2(p + 8));
@@ -3704,10 +3722,8 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                 r->flags  = RIP_MF_ACTIVE | RIP_MF_PLAIN;
                 if (mega_digit(p[10]) & 1) r->flags |= RIP_MF_INVERT;
                 if (mega_digit(p[11])) r->flags |= RIP_MF_RESET;
-                const char *text = p + 17;
-                int tlen = (int)((p + len) - text);
-                if (tlen > 127) tlen = 127;
-                memcpy(r->text, text, (size_t)tlen);
+                memcpy(r->text, p + 17, (size_t)tlen);
+                r->text[tlen] = '\0';
                 r->text_len = (uint8_t)tlen;
                 r->icon_path[0] = '\0';
                 r->active = true;
@@ -3770,6 +3786,49 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                 /* Reject oversized keys before drawing. Truncating the
                  * two-digit argument could create an unintended wildcard. */
                 if (mega2(p + 8) > 255) break;
+                /* Parse text: icon_file<>text_label<>host_command
+                 * Per RIPscrip 1.54 spec, three segments separated by <>:
+                 *   [icon][<>label[<>host_cmd]]
+                 * If no icon (plain button): <>label<>host or <>label */
+                int text_off = 12; /* after x0:2+y0:2+x1:2+y1:2+hotkey:2+flags:1+res:1 */
+                const char *text_raw = p + text_off;
+                int text_len = len - text_off;
+                /* Find all <> separators (up to 2) */
+                int sep[2] = {-1, -1};
+                int nsep = 0;
+                for (int i = 0; i + 1 < text_len && nsep < 2; i++) {
+                    if (text_raw[i] == '<' && text_raw[i + 1] == '>') {
+                        sep[nsep++] = i;
+                        i++; /* skip '>' */
+                    }
+                }
+                /* Extract label and host command from segments */
+                const char *icon_text = text_raw;
+                int icon_len = (nsep > 0) ? sep[0] : text_len;
+                const char *label_text = text_raw;
+                int label_len = text_len;
+                const char *host_text = NULL;
+                int host_len = 0;
+                if (nsep == 2) {
+                    /* icon<>label<>host */
+                    label_text = text_raw + sep[0] + 2;
+                    label_len = sep[1] - sep[0] - 2;
+                    host_text = text_raw + sep[1] + 2;
+                    host_len = text_len - sep[1] - 2;
+                } else if (nsep == 1) {
+                    /* icon<>label (no host) or label<>host */
+                    label_text = text_raw + sep[0] + 2;
+                    label_len = text_len - sep[0] - 2;
+                } else {
+                    /* No separator — text is both icon/label */
+                    label_text = text_raw;
+                    label_len = text_len;
+                }
+                /* Reject a partial click command before drawing, icon
+                 * lookup or registration. Hostless buttons remain valid. */
+                if (host_len >= (int)sizeof(s->mouse_regions[0].text) ||
+                    (host_len && memchr(host_text, 0, (size_t)host_len))) break;
+
                 int16_t bx0 = mega2(p), by0 = scale_y(mega2(p + 2));
                 int16_t bx1 = mega2(p + 4), by1 = scale_y1(mega2(p + 6));
                 rip_button_style_t *bs = &s->button_style;
@@ -3811,44 +3870,6 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                                (int16_t)(bh - 2 * i - 2)); /* right, skip top corner */
                 }
 
-                /* Parse text: icon_file<>text_label<>host_command
-                 * Per RIPscrip 1.54 spec, three segments separated by <>:
-                 *   [icon][<>label[<>host_cmd]]
-                 * If no icon (plain button): <>label<>host or <>label */
-                int text_off = 12; /* after x0:2+y0:2+x1:2+y1:2+hotkey:2+flags:1+res:1 */
-                const char *text_raw = p + text_off;
-                int text_len = len - text_off;
-                /* Find all <> separators (up to 2) */
-                int sep[2] = {-1, -1};
-                int nsep = 0;
-                for (int i = 0; i + 1 < text_len && nsep < 2; i++) {
-                    if (text_raw[i] == '<' && text_raw[i + 1] == '>') {
-                        sep[nsep++] = i;
-                        i++; /* skip '>' */
-                    }
-                }
-                /* Extract label and host command from segments */
-                const char *icon_text = text_raw;
-                int icon_len = (nsep > 0) ? sep[0] : text_len;
-                const char *label_text = text_raw;
-                int label_len = text_len;
-                const char *host_text = NULL;
-                int host_len = 0;
-                if (nsep == 2) {
-                    /* icon<>label<>host */
-                    label_text = text_raw + sep[0] + 2;
-                    label_len = sep[1] - sep[0] - 2;
-                    host_text = text_raw + sep[1] + 2;
-                    host_len = text_len - sep[1] - 2;
-                } else if (nsep == 1) {
-                    /* icon<>label (no host) or label<>host */
-                    label_text = text_raw + sep[0] + 2;
-                    label_len = text_len - sep[0] - 2;
-                } else {
-                    /* No separator — text is both icon/label */
-                    label_text = text_raw;
-                    label_len = text_len;
-                }
                 /* Icon lookup and blit */
                 bool icon_drawn = false;
                 int16_t label_y = (int16_t)(by0 + (bh - 16) / 2); /* default: label centered */
@@ -3925,7 +3946,6 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                     }
                     r->icon_path[0] = '\0';
                     r->hover = false;
-                    if (host_len > 127) host_len = 127;
                     /* host_text is NULL when the button's label carries no
                      * host command -- which is every '|1U' in the shipped
                      * corpus ("<>Clear<>").  memcpy's source must be a valid
@@ -3941,6 +3961,7 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                      * way.  It reproduces on the Linux sanitizer job only. */
                     if (host_len > 0)
                         memcpy(r->text, host_text, (size_t)host_len);
+                    r->text[host_len] = '\0';
                     r->text_len = (uint8_t)host_len;
                     r->active = true;
                     s->num_mouse_regions++;
@@ -6319,7 +6340,8 @@ bool rip_cancel_prompt(rip_state_t *s) {
 }
 
 void rip_sound_event(rip_state_t *s, rip_service_kind_t kind, const char *name, int len) {
-    if (len < 0 || len > 64) return;
+    if (!s || !name || len < 0 || len > 64 || memchr(name, '\0', (size_t)len))
+        return;
     if (s->service_handler) {
         s->service_handler(s->service_user, kind, name, len);
     } else if (kind == RIP_SERVICE_TONE && len == 4 && !memcmp(name, "BEEP", 4)) {
@@ -6515,6 +6537,24 @@ static bool rip_terminal_escape(rip_state_t *s, comp_context_t *c, uint8_t ch) {
     return false;
 }
 
+/* Losing even one argument byte invalidates the whole command. Keep
+ * parsing escapes and line continuations until a real separator. */
+static void rip_discard_command(rip_state_t *s) {
+    s->cmd_char = 0;
+    s->cmd_len = 0;
+    clear_levels(s);
+    s->state = RIP_ST_ERROR_RECOVERY;
+}
+
+static void rip_append_argument(rip_state_t *s, uint8_t ch) {
+    if (!s->cmd_char) return;
+    if (s->cmd_len >= sizeof(s->cmd_buf) - 1) {
+        rip_discard_command(s);
+        return;
+    }
+    s->cmd_buf[s->cmd_len++] = (char)ch;
+}
+
 /* One byte, past the pre-processor.  rip_process() below is the public entry
  * point: it runs the << … >> filter first and calls this for whatever
  * survives.  Splitting them is what lets a directive be recognised INSIDE a
@@ -6638,7 +6678,7 @@ reprocess:
      * DLL dispatch order:
      *   ch >= 0x7F  → ignore  (filtered at function entry)
      *   ch == '\\'  → prevState=state; state=LINE_CONT(5)
-     *   ch CR/LF/FF → dispatch; return to IDLE
+     *   ch CR/LF → dispatch and return to IDLE
      *   ch == '|'   → dispatch; reset for next command in frame
      *   cmd_char==0, '1'-'9' → level-prefix states 10/11
      *   cmd_char==0, letter  → record cmd_char, stay here
@@ -6774,8 +6814,7 @@ reprocess:
         }
 
         /* Accumulate parameter byte */
-        if (s->cmd_len < (int)sizeof(s->cmd_buf) - 1)
-            s->cmd_buf[s->cmd_len++] = (char)ch;
+        rip_append_argument(s, ch);
         break;
 
     /* ── State 5: LINE_CONT ─────────────────────────────────────
@@ -6792,24 +6831,19 @@ reprocess:
     case RIP_ST_LINE_CONT:
         if (ch == '\r') {
             s->state = RIP_ST_LINE_WAIT_LF;
-        } else if (ch == '\n') {
+        } else if (ch == '\n' || (ch == '\f' && s->prev_state == RIP_ST_ERROR_RECOVERY)) {
             s->state = s->prev_state;
         } else if (ch == '!' || ch == '|' || ch == '\\') {
             /* Escape pair: keep both bytes in cmd_buf so unescape_text()
              * decodes \! → !, \| → |, \\ → \ at command-execute time.
              * Stay in prev_state so subsequent bytes resume normally. */
             s->state = s->prev_state;
-            if (s->cmd_char != 0 &&
-                s->cmd_len + 1 < (int)sizeof(s->cmd_buf) - 1) {
-                s->cmd_buf[s->cmd_len++] = '\\';
-                s->cmd_buf[s->cmd_len++] = (char)ch;
-            }
+            rip_append_argument(s, '\\');
+            rip_append_argument(s, ch);
         } else {
             /* Non-escape, non-newline: '\' was literal; reprocess ch. */
             s->state = s->prev_state;
-            if (s->cmd_char != 0 &&
-                s->cmd_len < (int)sizeof(s->cmd_buf) - 1)
-                s->cmd_buf[s->cmd_len++] = '\\';
+            rip_append_argument(s, '\\');
             goto reprocess;
         }
         break;
@@ -6852,8 +6886,7 @@ reprocess:
                 s->state = RIP_ST_COMMAND;
             }
         } else {
-            if (s->cmd_len < (int)sizeof(s->cmd_buf) - 1)
-                s->cmd_buf[s->cmd_len++] = (char)ch;
+            rip_append_argument(s, ch);
         }
         break;
 
@@ -6961,12 +6994,16 @@ reprocess:
      * DLL handler @ 0x1003A581.
      * ─────────────────────────────────────────────────────────── */
     case RIP_ST_ERROR_RECOVERY:
-        if (ch == '|') {
+        if (ch == '\\') {
+            s->prev_state = s->state;
+            s->state = RIP_ST_LINE_CONT;
+        } else if (ch == '|') {
             s->cmd_char  = 0;
             s->cmd_len   = 0;
             clear_levels(s);
             s->state = RIP_ST_COMMAND;
-        } else if (ch == '\r' || ch == '\n') {
+        } else if (ch == '\r' || ch == '\n' || ch == '\f') {
+            /* Permit a fresh !| after any line boundary recognized by IDLE. */
             s->rip_line_cr = s->tw_use_cells && ch == '\r';
             s->last_char = ch;
             s->state = RIP_ST_IDLE;
@@ -7004,8 +7041,12 @@ reprocess:
  * untouched, which is what preproc_finalize_directive() now guarantees
  * by emitting anything it does not recognise verbatim.  See D-26. */
 void rip_process(rip_state_t *s, void *ctx, uint8_t ch) {
-    /* Neither a disabled stream nor ANSI control bytes are directives. */
-    if (s->rip_disabled || s->esc_detect) {
+    if (!s) return;
+    /* Neither a disabled stream, ANSI controls nor the discarded tail of
+     * a failed command may introduce a preprocessor directive. */
+    uint8_t state = (s->state == RIP_ST_LINE_CONT || s->state == RIP_ST_LINE_WAIT_LF)
+                  ? s->prev_state : s->state;
+    if (s->rip_disabled || s->esc_detect || state == RIP_ST_ERROR_RECOVERY) {
         rip_dispatch_byte(s, ctx, ch);
         return;
     }
@@ -7013,7 +7054,7 @@ void rip_process(rip_state_t *s, void *ctx, uint8_t ch) {
      * Keep their <<IF>> text intact while respecting an outer suppression. */
     if (!rip_preproc_is_suppressing(s) && s->preproc_state==0 &&
         s->is_level1 && s->cmd_char==0x1B && s->cmd_len>=4 &&
-        (s->state==RIP_ST_ARG_COLLECT || s->state==RIP_ST_LINE_CONT)) {
+        state==RIP_ST_ARG_COLLECT) {
         rip_dispatch_byte(s,ctx,ch);
         return;
     }
@@ -7053,41 +7094,34 @@ void rip_process(rip_state_t *s, void *ctx, uint8_t ch) {
             rip_dispatch_byte(s, ctx, '<');
         /* Fall through to normal processing of ch below */
     }
-    if (s->preproc_state == 2) {
-        if (ch == '\r' || ch == '\n') {
+    if (s->preproc_state == 2 || s->preproc_state == 3) {
+        bool pending_gt = s->preproc_state == 3;
+        bool closed = pending_gt && ch == '>';
+        if (closed || ch == '\r' || ch == '\n') {
             s->preproc_state = 0;
+            if (closed && s->preproc_len < sizeof(s->preproc_buf)) {
+                preproc_finalize_directive(s, ctx);
+                return;
+            }
+            /* An unterminated or unrepresentable inline directive must
+             * not join two fragments of the surrounding command. */
             s->preproc_len = 0;
+            if (!s->preproc_suppress &&
+                (state == RIP_ST_ARG_COLLECT || state == RIP_ST_TEXT_COLLECT))
+                rip_discard_command(s);
+            if (closed) return;
         } else if (ch == '>') {
             s->preproc_state = 3;
             return;
         } else {
-            /* Bail out on malformed oversized directives rather than
-             * wedging the parser until a later literal >> appears. */
-            if (s->preproc_len >= (int)sizeof(s->preproc_buf) - 1) {
-                s->preproc_state = 0;
-                s->preproc_len = 0;
-                return;
+            /* Reserve one byte for NUL. A full count marks a discarded
+             * directive until >> or EOL, including any embedded pipes. */
+            if (!ch || s->preproc_len + 1u + pending_gt >= sizeof(s->preproc_buf)) {
+                s->preproc_len = sizeof(s->preproc_buf);
+            } else {
+                if (pending_gt) s->preproc_buf[s->preproc_len++] = '>';
+                s->preproc_buf[s->preproc_len++] = (char)ch;
             }
-            s->preproc_buf[s->preproc_len++] = (char)ch;
-            return;
-        }
-    }
-    if (s->preproc_state == 3) {
-        if (ch == '\r' || ch == '\n') {
-            s->preproc_state = 0;
-            s->preproc_len = 0;
-        } else if (ch == '>') {
-            s->preproc_state = 0;
-            preproc_finalize_directive(s, ctx);
-            return;
-        } else {
-            if (s->preproc_len >= (int)sizeof(s->preproc_buf) - 2) {
-                s->preproc_state = 0;
-                s->preproc_len = 0;
-                return;
-            }
-            s->preproc_buf[s->preproc_len++] = '>';
-            s->preproc_buf[s->preproc_len++] = (char)ch;
             s->preproc_state = 2;
             return;
         }

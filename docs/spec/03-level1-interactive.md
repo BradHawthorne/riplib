@@ -61,6 +61,11 @@ and a mouse click sends GO. See §12 D-15.
      text        var     ASCII     Nonempty host command at offset 17
                                    (RIPlib stores up to 127 bytes)
 
+RIPlib rejects a |1M field or |1U button if its host command
+exceeds 127 bytes or contains a raw NUL. This check precedes
+drawing and registration. For buttons the limit applies to the
+third segment. The automatic CR on a button click is separate.
+
 RIPlib scans the newest field first. Plain fields stay active across
 clicks. The terminal returns the host text exactly, with no automatic
 carriage return. For example, S sends one byte and S^M sends two.
@@ -257,13 +262,10 @@ still registers a clickable region — every |1U in the shipped corpus is
 of that shape ("<>Clear<>") — and simply sends nothing when clicked.
 
 Button rendering:
-     1. Fill surface with button style surface color
-     2. Draw highlight bevel (top + left edges)
-     3. Draw shadow bevel (bottom + right edges)
-     4. Parse text for '<>' separators:
-          - Segment 1: icon filename (looked up in flash/cache)
-          - Segment 2: display label (centered on button face)
-          - Segment 3: host command (sent on click)
+     1. Parse the segments and validate the hotkey and host command
+     2. Fill surface with button style surface color
+     3. Draw highlight bevel (top + left edges)
+     4. Draw shadow bevel (bottom + right edges)
      5. Draw icon if found (centered, or top-half if label present)
      6. Draw label centered on button face
      7. Register mouse region with host command
@@ -273,7 +275,7 @@ Text format (3 segments separated by '<>'):
      icon_name<>display_label<>host_command
 
      If 2 segments: icon<>label (no host command)
-     If 1 segment:  label only (also used as host command)
+     If 1 segment:  label only (no host command)
 
 
 ---------------------------------------------------------------------
