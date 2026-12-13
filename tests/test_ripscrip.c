@@ -69,19 +69,33 @@ static void tx_reset(void) {
  * because the state is typically a stack local that becomes invalid
  * the moment its test function returns; the arena's base pointer is a
  * malloc()ed heap address and stays stable. */
-#define MAX_TRACKED_ARENAS 512
-static uint8_t *tracked_arenas[MAX_TRACKED_ARENAS];
-static int tracked_arena_count = 0;
+/* Multiple sessions can be live in one test. The number of allocations
+ * exceeds the test count and must not be bounded by a fixed array. */
+typedef struct tracked_arena {
+    struct tracked_arena *next;
+    uint8_t *base;
+} tracked_arena_t;
+static tracked_arena_t *tracked_arenas;
 
 static void track_arena(psram_arena_t *a) {
-    if (a->base && tracked_arena_count < MAX_TRACKED_ARENAS)
-        tracked_arenas[tracked_arena_count++] = a->base;
+    if (!a->base) return;
+    tracked_arena_t *item = malloc(sizeof(*item));
+    if (!item) {
+        fprintf(stderr, "cannot track test session allocation\n");
+        abort();
+    }
+    item->base = a->base;
+    item->next = tracked_arenas;
+    tracked_arenas = item;
 }
 
 static void cleanup_all_arenas(void) {
-    for (int i = 0; i < tracked_arena_count; i++)
-        free(tracked_arenas[i]);
-    tracked_arena_count = 0;
+    while (tracked_arenas) {
+        tracked_arena_t *item = tracked_arenas;
+        tracked_arenas = item->next;
+        free(item->base);
+        free(item);
+    }
 }
 
 static void init_fixture(rip_state_t *s, comp_context_t *ctx) {
