@@ -75,6 +75,7 @@ static unsigned rip_command_base(const rip_state_t *s) {
 #include "rip_internal.h"   /* shared inline helpers (rip_strnlen, rip_filename_is_safe) */
 /* rip_raf: stubbed in riplib */
 #include "font_cp437_8x16.h"
+#include "font_cp437_8x8.h"
 
 /* Write/read RIPscrip palette entries to/from hardware (FORMAT_8_PAL LUT) */
 extern void palette_write_rgb565(uint8_t index, uint16_t rgb565);
@@ -1282,6 +1283,9 @@ void rip_session_reset(rip_state_t *s) {
     s->tw_cur_x = 0;
     s->tw_cur_y = 0;
     s->tw_active = false;
+    s->tw_hidden = false;
+    s->tw_cells = false;
+    s->tw_flags = 0;
     s->rip_has_drawn = false;
     s->cursor_repositioned = false;
     s->refresh_suppress = false;
@@ -1635,11 +1639,52 @@ static void rip_enter_block_mode(rip_state_t *s, int direction, int protocol,
  * TEXT WINDOW PASSTHROUGH — render text within RIP text window bounds
  * ══════════════════════════════════════════════════════════════════ */
 
+/* RIPtel's standard EGA cells (RVA 0x760B8). The driver clamps
+ * inclusive cell endpoints before expanding to pixels. */
+static const uint8_t tw_width[] = {8, 7, 8, 7, 16};
+static int16_t tw_ega_height(unsigned font) { return font < 2 ? 8 : 14; }
+
+static int16_t tw_card_height(const rip_state_t *s) {
+    return s->tw_cells && s->tw_font_size < 2 ? 9 : 16;
+}
+
+static int16_t tw_card_bottom(const rip_state_t *s) {
+    if (!s->tw_cells) return scale_y1(s->tw_y1);
+    /* The origin scales once. Rows use a fixed device font height
+     * (RIPtel 0x8260), so 43 short rows do not accumulate extra lines. */
+    int rows = (s->tw_y1 - s->tw_y0 + 1) / tw_ega_height(s->tw_font_size);
+    return (int16_t)(scale_y(s->tw_y0) + rows * tw_card_height(s) - 1);
+}
+
+static void tw_draw_glyph(rip_state_t *s, uint8_t ch, int16_t w, int16_t h) {
+    uint8_t color = s->palette[s->draw_color & 0x0F];
+    if (w == 8 && h == 16) {
+        draw_text(s->tw_cur_x, s->tw_cur_y, (const char *)&ch, 1,
+                  cp437_8x16, 16, color, 0xFF);
+        return;
+    }
+    /* Both bundled CP437 fonts are MSB first. Map them into the
+     * selected device cell without advancing a fixed eight pixels. */
+    const uint8_t *font = h == 9 ? cp437_8x8 : cp437_8x16;
+    int src_h = h == 9 ? 8 : 16;
+    uint8_t pen = draw_get_color();
+    draw_set_write_mode(DRAW_MODE_COPY);
+    draw_set_color(color);
+    for (int y = 0; y < h; y++) {
+        uint8_t bits = font[ch * src_h + y * src_h / h];
+        for (int x = 0; x < w; x++)
+            if (bits & (0x80u >> (x * 8 / w)))
+                draw_pixel((int16_t)(s->tw_cur_x + x), (int16_t)(s->tw_cur_y + y));
+    }
+    draw_set_color(pen);
+    draw_set_write_mode(s->write_mode);
+}
+
 static void rip_tw_putchar(rip_state_t *s, uint8_t ch) {
     int16_t tw_x1_s = s->tw_x1;
-    int16_t tw_y1_s = scale_y1(s->tw_y1);
-    const int16_t char_w = 8;
-    const int16_t char_h = 16;
+    int16_t tw_y1_s = tw_card_bottom(s);
+    const int16_t char_w = s->tw_cells ? tw_width[s->tw_font_size] : 8;
+    const int16_t char_h = tw_card_height(s);
 
     if (ch == '\r') {
         s->tw_cur_x = s->tw_x0;
@@ -1648,20 +1693,24 @@ static void rip_tw_putchar(rip_state_t *s, uint8_t ch) {
     if (ch == '\n') {
         s->tw_cur_y += char_h;
         /* Scroll if past bottom of text window */
-        if (s->tw_cur_y + char_h > tw_y1_s) {
+        if (s->tw_cur_y + char_h - 1 > tw_y1_s) {
             int16_t tw_y0_s = scale_y(s->tw_y0);
             int16_t tw_w = (int16_t)(tw_x1_s - s->tw_x0 + 1);
             int16_t tw_h = (int16_t)(tw_y1_s - tw_y0_s + 1);
+            if (tw_h < char_h) { s->tw_cur_y = tw_y0_s; return; }
             draw_copy_rect(s->tw_x0, tw_y0_s + char_h,
                            s->tw_x0, tw_y0_s,
                            tw_w,
                            (int16_t)(tw_h - char_h));
-            /* Clear the last line */
-            draw_set_color(0);
+            /* Clear the last line without applying the graphics
+             * fill pattern, drawing mode or a stale foreground pen. */
+            draw_set_write_mode(DRAW_MODE_COPY);
+            draw_set_fill_style(0, s->palette[0]);
+            draw_set_color(s->palette[0]);
             draw_rect(s->tw_x0, (int16_t)(tw_y1_s - char_h + 1),
                       tw_w, char_h, true);
-            draw_set_color(s->palette[s->draw_color & 0x0F]);
-            s->tw_cur_y = tw_y1_s - char_h;
+            apply_session_draw_state(s);
+            s->tw_cur_y = (int16_t)(tw_y1_s - char_h + 1);
         }
         return;
     }
@@ -1678,33 +1727,48 @@ static void rip_tw_putchar(rip_state_t *s, uint8_t ch) {
     }
     if (ch < 0x20) return; /* ignore other control chars */
 
-    /* Word wrap: if next char would go past right edge, newline first */
-    if (s->tw_wrap && s->tw_cur_x + char_w > tw_x1_s) {
+    /* The final column is usable. Defer wrap until the next glyph so
+     * the last character in a one-row window does not scroll away. */
+    if (s->tw_cur_x + char_w - 1 > tw_x1_s) {
+        if (!s->tw_wrap || s->tw_x0 + char_w - 1 > tw_x1_s) return;
         s->tw_cur_x = s->tw_x0;
         rip_tw_putchar(s, '\n');
     }
-
-    /* Draw the character.  L17: previously passed NULL font, which made
-     * draw_text early-return — every byte routed to the text window
-     * passthrough was invisible.  Use cp437_8x16 like every other
-     * bitmap-font draw site. */
-    uint8_t tc = s->palette[s->draw_color & 0x0F];
-    draw_text(s->tw_cur_x, s->tw_cur_y, (const char *)&ch, 1,
-              cp437_8x16, 16u, tc, 0xFF);
+    if (s->tw_cur_y + char_h - 1 > tw_y1_s) return;
+    tw_draw_glyph(s, ch, char_w, char_h);
     s->tw_cur_x += char_w;
-
-    /* Wrap if past right edge (non-wrap mode: just clip) */
-    if (s->tw_cur_x > tw_x1_s) {
-        if (s->tw_wrap) {
-            s->tw_cur_x = s->tw_x0;
-            rip_tw_putchar(s, '\n');
-        }
-    }
 }
 
 /* ══════════════════════════════════════════════════════════════════
  * MOUSE HIT-TEST — dispatches click to matching region
  * ══════════════════════════════════════════════════════════════════ */
+
+/* Plain fields request exactly the host text they carry. Decode control
+ * escapes on a copy so repeated clicks see the same source string.
+ * RIPSCRIP.DLL: ordinary-field dispatch 0x2C297, escapes 0x4B394. */
+static void send_plain_mouse_text(const rip_mouse_region_t *r) {
+    char out[sizeof(r->text)];
+    size_t len = r->text_len;
+    if (len > sizeof(r->text)) len = sizeof(r->text);
+    int n = 0;
+    for (size_t i = 0; i < len; ++i) {
+        char ch = r->text[i];
+        if ((ch == '^' || ch == 0x60) && i + 1 < len) {
+            char next = r->text[i + 1];
+            if (next == ch) {
+                ++i; /* doubled introducer is literal */
+            } else if (next >= 'A' && next <= '_') {
+                ch = (char)(next - '@');
+                ++i;
+            } else if (next >= 'a' && next <= 'z') {
+                ch = (char)(next - 'a' + 1);
+                ++i;
+            }
+        }
+        out[n++] = ch;
+    }
+    if (n) riplib_host_tx(out, n);
+}
 
 void rip_mouse_event_state(rip_state_t *s, int16_t x, int16_t y, bool clicked) {
     if (!s) return;
@@ -1727,12 +1791,12 @@ void rip_mouse_event_state(rip_state_t *s, int16_t x, int16_t y, bool clicked) {
         if (p->allocated && x>=p->vp_x0 && x<=p->vp_x1 && y>=p->vp_y0 && y<=p->vp_y1)
             (void)rip_trigger_query(s,3,(uint8_t)i);
     }
-    if (s->tw_active && x>=s->tw_x0 && x<=s->tw_x1 && y>=scale_y(s->tw_y0) && y<=scale_y(s->tw_y1)) {
+    if (s->tw_active && x>=s->tw_x0 && x<=s->tw_x1 && y>=scale_y(s->tw_y0) && y<=tw_card_bottom(s)) {
         (void)rip_trigger_query(s,4,s->rip2_state.cur_text_window_slot);
     }
     if (x>=s->vp_x0 && x<=s->vp_x1 && y>=s->vp_y0 && y<=s->vp_y1)
         (void)rip_trigger_query(s,1,0);
-    if (s->tw_active && x>=s->tw_x0 && x<=s->tw_x1 && y>=scale_y(s->tw_y0) && y<=scale_y(s->tw_y1)) {
+    if (s->tw_active && x>=s->tw_x0 && x<=s->tw_x1 && y>=scale_y(s->tw_y0) && y<=tw_card_bottom(s)) {
         (void)rip_trigger_query(s,2,0);
     }
     }
@@ -1740,8 +1804,7 @@ void rip_mouse_event_state(rip_state_t *s, int16_t x, int16_t y, bool clicked) {
     for (int i = (int)s->num_mouse_regions - 1; i >= 0; i--) {
         rip_mouse_region_t *r = &s->mouse_regions[i];
 
-        /* DLL: field must have MF_ACTIVE(0x04) set to be hit-testable.
-         * rip_mouse.c field record +0x20, pFieldBuf+0x20 |= MF_ACTIVE */
+        /* RIPlib uses MF_ACTIVE for both plain fields and buttons. */
         if (!(r->flags & RIP_MF_ACTIVE)) continue;
         /* L10: TOGGLE regions remain hit-testable regardless of
          * r->active because that field tracks the toggled "checked"
@@ -1751,6 +1814,13 @@ void rip_mouse_event_state(rip_state_t *s, int16_t x, int16_t y, bool clicked) {
         if (!(r->flags & RIP_MF_TOGGLE) && !r->active) continue;
 
         if (x >= r->x0 && x <= r->x1 && y >= r->y0 && y <= r->y1) {
+
+            if (r->flags & RIP_MF_PLAIN) {
+                bool reset = (r->flags & RIP_MF_RESET) != 0;
+                send_plain_mouse_text(r);
+                if (reset) rip_reset_windows_state(s, NULL);
+                return;
+            }
 
             /* MF_RADIO(0x20): deselect all other regions in same group
              * before activating this one.  DLL: ripCmd_MouseRegion flags&2 → MF_RADIO */
@@ -2090,6 +2160,10 @@ static void rip_render_text(rip_state_t *s, const char *raw, int raw_len) {
     else if (s->font_hjust == 2) tx = (int16_t)(tx - tw);
     if (s->font_vjust == 0)      ty = (int16_t)(ty - th);
     else if (s->font_vjust == 1) ty = (int16_t)(ty - th / 2);
+    else if (s->font_vjust == 3 && !stroke && s->font_dir == 0)
+        /* The bitmap renderer takes a top-left origin. In cp437_8x16,
+         * capitals end on row 13 and descenders extend through row 15. */
+        ty = (int16_t)(ty - 14);
 
     int16_t adv;
     if (stroke) {
@@ -2241,7 +2315,11 @@ void rip_reset_windows_state(rip_state_t *s, comp_context_t *c) {
     s->tw_x0 = 0; s->tw_y0 = 0;
     s->tw_x1 = 639; s->tw_y1 = 349;
     s->tw_wrap = 0; s->tw_font_size = 0;
+    s->tw_cur_x = 0; s->tw_cur_y = 0;
+    s->tw_cells = false;
+    s->tw_flags = 0;
     s->tw_active = false;
+    s->tw_hidden = false;
     set_session_viewport(s, 0, 0, 639, 399);
 
     /* Drawing state -> defaults */
@@ -3129,15 +3207,14 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
             s->num_mouse_regions = 0;
             break;
         case 'M': /* RIP_MOUSE — define mouse region
-                   * num:2 x0:XY y0:XY x1:XY y1:XY clk:1 clr:1 res:2 res:3 text
-                   * (17 characters of fixed params, then text for host command)
-                   *
-                   * DLL field record layout (rip_mouse.c +0x20 flags byte):
-                   *   flags bit 0 → MF_SEND_CHAR(0x08)
-                   *   flags bit 1 → MF_RADIO(0x20)
-                   *   flags bit 2 → MF_TOGGLE(0x40)
-                   *   always set  → MF_ACTIVE(0x04)  — DLL: *pFlagByte |= MF_ACTIVE */
-            if (len >= 17 && s->num_mouse_regions < RIP_MAX_MOUSE_REGIONS) {
+                   * num:2 x0:XY y0:XY x1:XY y1:XY clk:1 clr:1 hotkey:2 res:3 text
+                   * (17 characters of fixed params, then text for host command) */
+            /* Slot 101 needs a nonempty host command (0xD014). RIPtel
+             * uses two of 1.54's reserved digits for a byte-sized hotkey
+             * (0xCF2B, 0xD04B, 0xD1CA). A plain click still sends text. */
+            if (len > 17 && s->num_mouse_regions < RIP_MAX_MOUSE_REGIONS) {
+                unsigned hotkey = (unsigned)mega2(p + 12);
+                if (hotkey > 255) break;
                 rip_mouse_region_t *r = &s->mouse_regions[s->num_mouse_regions];
                 r->x0 = mega2(p + 2);  r->y0 = scale_y(mega2(p + 4));
                 r->x1 = mega2(p + 6);  r->y1 = scale_y1(mega2(p + 8));
@@ -3145,7 +3222,7 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                  * digits -- the 1.54 spec's 'invertable' and 'resetafter',
                  * which bbs-land names clk and clr.  RIPlib read them as one
                  * 2-digit hotkey and then took its flag bits from p[12], which
-                 * the record types as reserved.  RIP_MOUSE has no hotkey field.
+                 * the 1.54 specification reserves.
                  *
                  * Three independent sources agree on the 1+1 split: slot 101's
                  * record (mega2, XY x4, mega1, mega1, mega2, mega3), the
@@ -3153,19 +3230,17 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                  * and the 1.54 specification.  The corpus settles the impact:
                  * across 36 commands in 22 scenes p[10] is '1' 35 times (and
                  * '3' once) while p[11] and p[12..16] are uniformly '0' -- so
-                 * the old hotkey was always the constant 36, the old flags were
+                 * the old hotkey was 36 or 108, the old flags were
                  * always 0, and the clk flag was never captured at all.
                  * The text offset (17) was and remains correct. */
-                r->hotkey = 0;
-                r->flags  = RIP_MF_ACTIVE;
-                if (mega_digit(p[10])) r->flags |= RIP_MF_INVERT;
+                r->hotkey = (uint8_t)hotkey;
+                r->flags  = RIP_MF_ACTIVE | RIP_MF_PLAIN;
+                if (mega_digit(p[10]) & 1) r->flags |= RIP_MF_INVERT;
                 if (mega_digit(p[11])) r->flags |= RIP_MF_RESET;
-                /* Skip reserved bytes (spec says 4 reserved after flags digit) */
-                int text_start = 17; /* num:2 + x0:2 + y0:2 + x1:2 + y1:2 + hotkey:2 + flags:1 + res:4 */
+                int text_start = 17; /* num:2 + coords:8 + clk:1 + clr:1 + key:2 + res:3 */
                 int tlen = len - text_start;
-                if (tlen < 0) tlen = 0;
                 if (tlen > 127) tlen = 127;
-                if (tlen > 0) memcpy(r->text, p + text_start, (size_t)tlen);
+                memcpy(r->text, p + text_start, (size_t)tlen);
                 r->text_len = (uint8_t)tlen;
                 r->icon_path[0] = '\0';
                 r->active = true;
@@ -4393,9 +4468,11 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
     case 'Y': /* RIP_FONT_STYLE — font:2 dir:2 size:2 flags:2 */
         if (RIP_STYLE_PROTECTED(s)) break;   /* protected slot: driver refuses */
         if (len >= 8) {
-            uint8_t fid = (uint8_t)mega2(p);
-            uint8_t fdir = (uint8_t)mega2(p + 2);
-            uint8_t fsize = (uint8_t)mega2(p + 4);
+            /* Both digits participate in validation. E.g. 74 in base
+             * 36 is 256, not the valid default font or direction 0. */
+            unsigned fid = (unsigned)mega2(p);
+            unsigned fdir = (unsigned)mega2(p + 2);
+            unsigned fsize = (unsigned)mega2(p + 4);
             /* Validate: dir 0-3, size 1-10.
              * 0 = horizontal
              * 1 = BGI VERT_DIR, bottom-to-top (the 1.54 documented value)
@@ -4415,20 +4492,20 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
             if (fid > 10) break;
             if (fdir > 3) break;
             if (fsize < 1 || fsize > 10) break;
-            s->font_id = fid;
-            s->font_dir = fdir;
-            s->font_size = fsize;
-            /* v3.0 extension: justification flags in arg[3] (reserved in v1.54) */
-            if (len >= 8) {
-                uint8_t flags = (uint8_t)mega2(p + 6);
-                s->font_hjust = 0;
-                if (flags & 0x02) s->font_hjust = 1; /* center */
-                if (flags & 0x04) s->font_hjust = 2; /* right */
-                s->font_vjust = 0;
-                if (flags & 0x10) s->font_vjust = 1; /* center */
-                if (flags & 0x20) s->font_vjust = 2; /* top */
-                if (flags & 0x40) s->font_vjust = 3; /* baseline */
-            }
+            /* RIPtel 3.x slot 74 (0x1C90E) rejects multiple flags on
+             * either axis before updating the style. The wire bits are
+             * not the BGI enum values. See 0x39808 and 0x13D0. */
+            unsigned flags = (unsigned)mega2(p + 6);
+            unsigned h = flags & 0x07u;
+            unsigned v = flags & 0x78u;
+            if ((h & (h - 1u)) || (v & (v - 1u))) break;
+            if (!h && fid == 0 && fdir == 1) h = 0x02u;
+            s->font_id = (uint8_t)fid;
+            s->font_dir = (uint8_t)fdir;
+            s->font_size = (uint8_t)fsize;
+            s->font_hjust = h == 0x02u ? 2 : h == 0x04u ? 1 : 0;
+            s->font_vjust = v == 0x10u ? 0 : v == 0x20u ? 3 :
+                            v == 0x40u ? 1 : 2; /* 0 or 0x08 = top */
         }
         break;
 
@@ -4478,39 +4555,63 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                * Note: previous code had '>' as NoMore and '#' as EraseWindow — both wrong. */
         comp_clear_line(c, 0);
         break;
-    case 'w': /* RIP_TEXT_WINDOW — pixel coordinates for text region */
+    case 'w': /* RIP_TEXT_WINDOW — x0:2 y0:2 x1:2 y1:2 flags:1 font:1 */
         if (RIP_TEXTWIN_PROTECTED(s)) break;   /* protected slot: driver refuses */
         if (len >= 10) {
+            /* RIPtel checks flags and font before changing visibility
+             * (0x20A40). */
+            unsigned flags = (unsigned)mega_digit(p[8]);
+            unsigned font = (unsigned)mega_digit(p[9]);
+            if (flags > 7 || font > 4) break;
             int16_t tw_x0 = mega2(p);
             int16_t tw_y0 = mega2(p + 2);
             int16_t tw_x1 = mega2(p + 4);
             int16_t tw_y1 = mega2(p + 6);
             clamp_ega_rect(&tw_x0, &tw_y0, &tw_x1, &tw_y1);
+            /* Hide clears only the enabled bit (0x20B47, 0x2C045).
+             * Keep the window's geometry, font and cursor intact. */
+            if (!tw_x0 && !tw_y0 && !tw_x1 && !tw_y1 && !flags) {
+                s->tw_hidden = true;
+                s->tw_active = false;
+                break;
+            }
+            if (s->tw_use_cells) {
+                /* Sorted by clamp_ega_rect above. Clamp BOTH corners to
+                 * the last complete cell (0xE3B1, 0xE3EC, 0x20ACD). */
+                int w = tw_width[font], h = tw_ega_height(font);
+                int cols = 640 / w, rows = 350 / h;
+                if (tw_x0 >= cols) tw_x0 = (int16_t)(cols - 1);
+                if (tw_x1 >= cols) tw_x1 = (int16_t)(cols - 1);
+                if (tw_y0 >= rows) tw_y0 = (int16_t)(rows - 1);
+                if (tw_y1 >= rows) tw_y1 = (int16_t)(rows - 1);
+                tw_x0 = (int16_t)(tw_x0 * w);
+                tw_x1 = (int16_t)((tw_x1 + 1) * w - 1);
+                tw_y0 = (int16_t)(tw_y0 * h);
+                tw_y1 = (int16_t)((tw_y1 + 1) * h - 1);
+            }
+            /* Re-enabling the same window updates flags without
+             * constructing a fresh window (0x20B72..0x20C5B). */
+            if (s->tw_cells != s->tw_use_cells || tw_x0 != s->tw_x0 || tw_y0 != s->tw_y0 ||
+                tw_x1 != s->tw_x1 || tw_y1 != s->tw_y1 || font != s->tw_font_size) {
+                s->tw_cur_x = tw_x0;
+                s->tw_cur_y = scale_y(tw_y0);
+                /* The new-window path (0x82FB) tests the whole flags
+                 * argument for wrap. Only repeated definitions apply
+                 * the three bits independently (0x20BD6). */
+                if (s->tw_use_cells) flags = flags != 0;
+            }
             s->tw_x0 = tw_x0;
             s->tw_y0 = tw_y0;
             s->tw_x1 = tw_x1;
             s->tw_y1 = tw_y1;
-            s->tw_wrap = (uint8_t)mega_digit(p[8]);
-            s->tw_font_size = (uint8_t)mega_digit(p[9]);
-            /* Initialize cursor to top-left of text window (scaled) */
-            s->tw_cur_x = s->tw_x0;
-            s->tw_cur_y = scale_y(s->tw_y0);
-            /* A text window SMALLER than the full screen activates RIPlib's
-             * own text renderer (rip_tw_putchar → draw_text, honouring
-             * tw_wrap and tw_font_size).  A full-screen rect is treated as
-             * "no special window", so subsequent text falls through to the
-             * host VT100/ANSI path (comp_passthrough_vt100) — the normal
-             * terminal flow.  NOTE: these are DIFFERENT render paths, not
-             * "the same renderer": comp_passthrough_vt100 is a host callback
-             * (inert in the standalone build), while rip_tw_putchar renders
-             * glyphs into the framebuffer.  Consequence: in a build with no
-             * host compositor, a BBS that sets a *full-screen* RIP text
-             * window and then sends text produces no visible glyphs.  This
-             * heuristic is intentional (full-screen = terminal default) but
-             * ambiguous for streams that expect graphics-mode rendering of a
-             * full-screen window. */
-            s->tw_active = (s->tw_x0 != 0 || s->tw_y0 != 0 ||
-                            s->tw_x1 != 639 || s->tw_y1 != 349);
+            s->tw_cells = s->tw_use_cells;
+            s->tw_flags = (uint8_t)flags;
+            s->tw_wrap = (uint8_t)(flags & 1u);
+            s->tw_font_size = (uint8_t)font;
+            /* A full-screen pixel rectangle retains legacy host ANSI
+             * passthrough. Explicit cell grids use the local renderer. */
+            s->tw_hidden = false;
+            s->tw_active = s->tw_cells || tw_x0 != 0 || tw_y0 != 0 || tw_x1 != 639 || tw_y1 != 349;
             s->defined_text_windows |= UINT64_C(1) << s->rip2_state.cur_text_window_slot;
         }
         break;
@@ -5547,10 +5648,6 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
             int16_t tw_x1 = mega2(p + 4);
             int16_t tw_y1 = mega2(p + 6);
             clamp_ega_rect(&tw_x0, &tw_y0, &tw_x1, &tw_y1);
-            s->tw_x0        = tw_x0;
-            s->tw_y0        = tw_y0;
-            s->tw_x1        = tw_x1;
-            s->tw_y1        = tw_y1;
             {
                 uint16_t w  = (uint16_t)mega2(p + 8);
                 uint16_t h  = (uint16_t)mega2(p + 10);
@@ -5569,9 +5666,17 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                 s->etw_font_id = fn;
                 s->etw_flags   = fl;
             }
+            s->tw_x0 = tw_x0;
+            s->tw_y0 = tw_y0;
+            s->tw_x1 = tw_x1;
+            s->tw_y1 = tw_y1;
+            s->tw_cells = false;
+            s->tw_flags = 0;
+            s->tw_wrap = 0;
             s->tw_cur_x = s->tw_x0;
             s->tw_cur_y = scale_y(s->tw_y0);
             s->tw_active = true;
+            s->tw_hidden = false;
             s->defined_text_windows |= UINT64_C(1) << s->rip2_state.cur_text_window_slot;
         }
         break;
@@ -5832,7 +5937,7 @@ reprocess:
         /* When RIP graphics have been drawn and we return to ANSI
          * passthrough, position the VT100 cursor near the bottom so
          * the BBS status bar renders below the graphics area. One-shot. */
-        if (s->rip_has_drawn && !s->cursor_repositioned && ch != '!') {
+        if (!s->tw_hidden && s->rip_has_drawn && !s->cursor_repositioned && ch != '!') {
             s->cursor_repositioned = true;
             comp_set_cursor(c, 0, 23);
         }
@@ -5856,8 +5961,8 @@ reprocess:
             /* Not ESC[! — flush deferred bytes to VT100 then continue */
             uint8_t ed = s->esc_detect;
             s->esc_detect = 0;
-            if (ed >= 1) comp_passthrough_vt100(c, 0x1B);
-            if (ed >= 2) comp_passthrough_vt100(c, '[');
+            if (!s->tw_hidden && ed >= 1) comp_passthrough_vt100(c, 0x1B);
+            if (!s->tw_hidden && ed >= 2) comp_passthrough_vt100(c, '[');
         }
 
         if (ch == '!' && (s->last_char == 0    || s->last_char == '\r' ||
@@ -5884,6 +5989,9 @@ reprocess:
              * Added 2026-08-12 (B12); the shipped 2.x corpus opens with the
              * SOH form and would not start a scene without this. */
             s->state = RIP_ST_GOT_BANG;
+        } else if (s->tw_hidden) {
+            /* Still track line boundaries and recognize RIP commands. */
+            s->last_char = ch;
         } else if (s->tw_active) {
             rip_tw_putchar(s, ch);
             s->last_char = ch;
@@ -5907,7 +6015,7 @@ reprocess:
             s->state = RIP_ST_COMMAND;
         } else {
             /* False alarm — emit '!' then re-process current byte in IDLE */
-            comp_passthrough_vt100(c, '!');
+            if (!s->tw_hidden) comp_passthrough_vt100(c, '!');
             s->state = RIP_ST_IDLE;
             goto reprocess;
         }

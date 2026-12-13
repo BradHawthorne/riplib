@@ -30,52 +30,61 @@ before drawing a new screen with fresh interactive elements.
 
      Function:     Define Mouse Region
      Command:      |1M
-     Arguments:    num:2 x0:XY y0:XY x1:XY y1:XY clk:1 clr:1 res:2 res:3 text
-     Format:       !|1M<num><x0><y0><x1><y1><clk><clr><res><res><text>|
-     Example:      !|1M010A0A1E0U1000000SELECT 1\r|
+     Arguments:    num:2 x0:XY y0:XY x1:XY y1:XY clk:1 clr:1 hotkey:2 res:3 text
+     Format:       !|1M<num><x0><y0><x1><y1><clk><clr><hotkey><res><text>|
+     Example:      !|1M000A0A1E0U1000000SELECT 1^M|
 
 Defines a rectangular mouse-clickable region on screen.
 
-CORRECTED.  This was documented — and implemented — as carrying a
-2-digit hotkey followed by a 1-digit flags field.  It carries neither.
 Slot 101 records
 
      mega2, XY, XY, XY, XY, mega1, mega1, mega2, mega3
 
-and the handler (RVA 0x00CEF8) loads those arguments separately.  The
-1.54 specification names the two single digits 'invertable' and
-'resetafter'; bbs-land names them clk and clr.  RIP_MOUSE has no hotkey
-field, and the flags that were being read from column 12 are reserved —
-in the shipped corpus that column is '0' on all 36 commands.  See D-15.
+and the handler (RVA 0x00CEF8) loads those arguments separately.
+RIPscrip 1.54 reserves the five digits after clk and clr. The RIPtel
+3.x DLL reads the first two as an optional hotkey. Send five zeroes
+for 1.54 compatibility. RIPtel and RIPlib reject an empty host
+command or a hotkey above 255. RIPlib exposes the hotkey to the
+embedding application. It leaves keyboard handling to that application.
+For example, !|1M000A0A1E0U102G000GO| stores X (2G, decimal 88)
+and a mouse click sends GO. See §12 D-15.
 
      Parameter   Width   Range     Description
      ---------   -----   -------   -----------
-     num         2       0-1295    Region number
+     num         2       00        Obsolete region number
      x0,y0       XY      coords    Top-left corner
      x1,y1       XY      coords    Bottom-right corner
-     clk         1       0-35      Invert the region while clicked
-     clr         1       0-35      Clear the mouse-field set after
-                                   this region fires
-     res         5       0         Reserved (record splits this as
-                                   mega2 + mega3)
-     text        var     ASCII     Host command string, at offset 17
+     clk         1       0-1       Invert the region while pressed
+     clr         1       0-1       Reset the scene after dispatch
+     hotkey      2       0-255     Optional in RIPtel 3.x, 00 for 1.54
+     res         3       0         Reserved
+     text        var     ASCII     Nonempty host command at offset 17
+                                   (RIPlib stores up to 127 bytes)
 
-RIPlib maps clk to RIP_MF_INVERT and clr to RIP_MF_RESET.
+RIPlib scans the newest field first. Plain fields stay active across
+clicks. The terminal returns the host text exactly, with no automatic
+carriage return. For example, S sends one byte and S^M sends two.
+Caret and grave-accent prefixes encode control letters and the ASCII
+range [ through _. Repeating a prefix escapes it. Each activation
+decodes the original text afresh. This is the control-character subset
+of the DLL's host-command language.
 
-The MF_SEND_CHAR / MF_RADIO / MF_TOGGLE flags below are carried by
-RIP_BUTTON (§3.4), not by this command.
+RIPtel's ordinary field handler (RVA 0x02C87C) calls InvertRect on
+press and release when the low bit of clk selects inversion. RIPlib's
+completed-click API exposes that bit as RIP_MF_INVERT for the client
+to draw while pressed. A nonzero clr requests the environment reset
+after dispatch (DLL RVAs 0x02C3DF and 0x016220). RIPlib applies its
+graphics and window reset without moving an external console cursor.
 
-Click behavior (all mouse regions):
+RIPlib button behavior (|1U):
      1. If MF_TOGGLE: XOR-invert region visually, toggle active
      2. If MF_SEND_CHAR and hotkey != 0: send hotkey + CR
      3. Default: send text string + CR to BBS
-     4. First matching region wins (top-to-bottom scan)
+     4. First matching region wins (newest first)
      5. One-shot: region deactivates after click (unless toggle)
 
-Two distinct numbering schemes are involved, and the table here used to
-conflate them.  RIP_BUTTON's flags field is a wire value whose BITS
-select behaviours; rip_mouse_region_t.flags is the DLL's internal field
-record byte, whose VALUES are unrelated to those bit positions.
+RIP_BUTTON's flags field is a wire value. The corresponding RIPlib
+flags use a separate numbering scheme.
 
      RIP_BUTTON flags field (wire, §3.4):
 
@@ -96,6 +105,7 @@ record byte, whose VALUES are unrelated to those bit positions.
      0x10    MF_RESET        |1M clr
      0x20    MF_RADIO        |1U flags bit 1
      0x40    MF_TOGGLE       |1U flags bit 2
+     0x80    MF_PLAIN        |1M field (RIPlib only)
 
 
 ---------------------------------------------------------------------
@@ -169,11 +179,11 @@ handling.
      res         1       0         Reserved
      text        var     ASCII     icon<>label<>host_command
 
-This command is where the hotkey and the MF_SEND_CHAR / MF_RADIO /
-MF_TOGGLE flags live — slot 107 records XY, XY, XY, XY, mega2, mega1,
-mega1, and the 1.54 specification and bbs-land agree.  RIPlib parsed
-both fields and discarded them until v2.0.3, which left that dispatch
-path unreachable from any command; see D-15.
+Slot 107 records XY, XY, XY, XY, mega2, mega1, mega1. The button's
+hotkey can replace its click payload through MF_SEND_CHAR. A plain
+RIPtel mouse field (§3.2) also carries a hotkey but sends the host
+text on click. The button dispatch flags MF_SEND_CHAR, MF_RADIO and
+MF_TOGGLE apply only to buttons. See D-15.
 
 Text segmentation: a lone segment with no '<>' is the LABEL only and
 does not become the host command.  A button whose host command is empty

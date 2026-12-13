@@ -216,6 +216,8 @@ The PSRAM arena allocator is provided as `static inline` in
 rip_state_t rip = {0};        // caller MUST zero-init before first use
 comp_context_t ctx = {0};
 rip_init_first(&rip);
+// Optional for RIPtel streams using inclusive text cells in |w:
+// rip.tw_use_cells = true;
 
 // Feed bytes from a BBS connection:
 while (connected) {
@@ -227,6 +229,12 @@ while (connected) {
 // On disconnect (preserves PSRAM arena, clears session state):
 rip_session_reset(&rip);
 ```
+
+The cell option survives resets. Existing applications use pixel windows by
+default. Rebuild consumers with the updated `rip_state_t` header. See the
+[drawing spec](docs/spec/02-level0-drawing.md) for font anchors and windows,
+and the [interactive spec](docs/spec/03-level1-interactive.md) for mouse fields.
+For plain `|1M` fields, encode Return explicitly as `^M` if the host needs it.
 
 ## Session Safety
 
@@ -337,7 +345,7 @@ ctest --test-dir build --output-on-failure
 
 The suite includes rendering, parser, compatibility, and audit checks:
 - `test_drawing` — 43 rendering primitives, fonts, and edge-case checks.
-- `test_ripscrip` — 359 FSM transitions, dispatched commands, mouse
+- `test_ripscrip` — 373 checks covering FSM transitions, dispatched commands, mouse
   hit-testing, variable expansion, host callbacks, port system.
 - `test_compat` — 6 fixture replays with FNV-1a frame-hash lockdown so
   pixel-level regressions show up immediately.
@@ -361,6 +369,21 @@ including the next native line command's clipping and ROP calls.
 `scripts/dll-style-fixtures.py <RIPSCRIP.DLL> --check` adds 128 native style
 selection/protection cases and three reset sequences. Style switching now
 restores independent slots; port switching retains the selected style.
+
+### Optional RIPtel comparisons
+
+With Python packages `pefile` and `unicorn`, a local copy of RIPtel 3.00.04's
+`RIPSCRIP.DLL` and the examples built, run these from the repository root.
+
+```sh
+python scripts/dll-text-window-fixtures.py /path/to/RIPSCRIP.DLL --rip2ppm build/examples/rip2ppm
+python scripts/dll-mouse-field-fixtures.py /path/to/RIPSCRIP.DLL
+```
+
+The fixtures check the driver hash and emulate selected routines in memory.
+They cover text anchors with supplied metrics, window transitions and field
+validation through the terminal callback. The GUI, exact font rasterization
+and transmission by the terminal are outside these checks.
 
 CI runs the matrix on Linux, macOS, and Windows in both Debug and
 Release, plus dedicated UBSan/ASan, coverage-floor, embedded ARM archive,

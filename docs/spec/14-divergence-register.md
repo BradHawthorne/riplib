@@ -123,7 +123,7 @@ CORROBORATION each finding has, because it is much less than the length
 of this section suggests.  Only FOUR of the thirteen appear in shipped
 content at all:
 
-     cmd    corpus uses   widths observed
+     cmd    corpus uses   widths observed in the original comparison
      ----   -----------   ----------------------------------------
      |1M         38       28,29,32,34,36,37,38,51,61,65,66,71,76
      |1R         25       18,19,20,21,68
@@ -207,16 +207,15 @@ than giving them a test that asserts its own fixture.
      |1w   1 3                       4                     4
      |2W   1 n n n n 2 2             1 n n n n 4          13
 
-     The stream stays in sync; individual fields decode wrong.  Four of
-     the six merge two adjacent reserved fields into one, which is
-     harmless while both are zero and wrong the moment either is not.
+     These formats consume the same number of bytes. The subdivision
+     affects how a consumer interprets each field.
 
-     '|1M' is the exception that mattered, and it cut against RIPlib.
-     Their 1+1 split of args[5]/args[6] agrees with the driver and with
-     the 1.54 specification's 'invertable'/'resetafter'; RIPlib read
-     those two single digits as ONE 2-digit hotkey and took its flag
-     bits from a reserved column.  Their reference was closer to the
-     driver than RIPlib's code was.  See D-15.
+     '|1M' has two separate issues. The reference correctly splits
+     args[5] and args[6] into clk and clr, the 1.54 specification's
+     'invertable' and 'resetafter'. Earlier RIPlib code combined those
+     digits into a hotkey and read flags from the next column (D-15).
+     The actual RIPtel 3.x hotkey comes from args[7], the first two of
+     five digits reserved by 1.54. See 14.2.3.
 
      '|1R' is the other one with teeth.  The driver's 8-character fixed
      prefix is exactly where the filename begins, and shipped content
@@ -228,10 +227,9 @@ than giving them a test that asserts its own fixture.
      PINNED BY  "1M defines a mouse region with clk/clr flags + host
                 text" -- asserts the host text is exactly "HELLO",
                 which can only be true if the fixed prefix is
-                seventeen characters wide.  It also pins the clk/clr
-                split itself, which is the half of the '|1M' finding
-                that IS observable: hotkey must read 0, RIP_MF_INVERT
-                must be set and RIP_MF_RESET clear.
+                seventeen characters wide. For this zero-key fixture
+                the hotkey must read 0, RIP_MF_INVERT must be set and
+                RIP_MF_RESET clear.
      PINNED BY  "|1I fixed prefix is 9 chars; the filename starts there"
                 -- named for what it demonstrates.  It does NOT
                 discriminate the mode width; see 14.2.3.
@@ -260,30 +258,34 @@ than giving them a test that asserts its own fixture.
 
 14.2.3  WHAT IS NOT TESTED, AND WHY
 
-     Four of the thirteen cannot be demonstrated, and two more are
-     demonstrated only in part.  Listing them is the point: a suite that
-     appears to cover thirteen cases while several assert nothing is
-     worse than one that says so, because the count is what gets
-     quoted.
+     A prefix-length test establishes where the next field starts.
+     Distinguishing two subdivisions requires a value or behavior
+     that changes between the two interpretations.
 
-     '|1M' and '|1T'  -- THE DIVERGENCE ITSELF IS INERT.  Be careful
-          to separate two things here, because '|1M' carries both.
+     '|1M'  -- CORRECTION. The earlier audit called the trailing
+          five-digit split inert. With all five digits zero, either
+          reading gives a 17-character prefix and the same text.
+          In RIPtel 3.x slot 101, RVA 0xCF2B loads args[7] as a
+          separate mega2. RVA 0xD04B rejects values above 255 with
+          "Hotkey out of range". RVA 0xD1CA stores a nonzero value
+          in the mouse entry at +0x2B. The final three digits remain
+          reserved. The handler also rejects an empty host string at
+          0xD007..0xD017.
 
-          The bbs-land DIVERGENCE is only in how a trailing RESERVED
-          span is named: res:2+res:3 against res:5 for '|1M',
-          res:1+res:1 against res:2 for '|1T'.  Both readings describe
-          identical wire bytes, RIPlib reads neither field, and no
-          behaviour can tell them apart.  A test would assert its own
-          fixture.  What a consumer depends on is the TOTAL, and that
-          IS pinned -- all twelve '|1T' commands in the corpus are ten
-          characters, and the '|1M' test's host text can only come out
-          right if the prefix is seventeen.
+          RIPlib retains the validated key in rip_mouse_region_t.hotkey.
+          A plain click sends the decoded host text without appending
+          CR. Storing the key does not enable button-style SEND_CHAR
+          or implement keyboard dispatch. For portable 1.54 content,
+          leave all five digits zero. See §3.2 for click and reset
+          behavior and §14.2.2 for the independent clk/clr split.
+          The parser tests in tests/test_ripscrip.c exercise a nonzero
+          key, the click payload and refusal of empty commands and
+          oversized keys without consuming field slots.
 
-          Separately, '|1M's clk/clr pair is where RIPlib was wrong and
-          the reference was RIGHT -- see 14.2.2.  That half is fully
-          observable and fully tested.  It is not a divergence from
-          bbs-land at all, which is why it is not counted among the
-          thirteen; it is listed here only so the two are not confused.
+     '|1T'  -- The driver's two one-digit fields occupy the same
+          space as the reference's two-digit reserved field. RIPlib
+          ignores both. The twelve corpus examples establish the
+          ten-character prefix but cannot distinguish the split.
 
      '|1w'  -- INERT, more so.  Driver 1+3, reference 4, same total,
           and RIPlib's handler body is a bare 'break'.  The command is
@@ -314,8 +316,8 @@ than giving them a test that asserts its own fixture.
           gate, and it passed with the gate regressed from thirteen to
           nine, because all it measured was framing.
 
-     The other seven are pinned as described in 14.2.1 and 14.2.2, and
-     every one of those tests was verified by injection.
+     Sections 14.2.1 and 14.2.2 describe the original injection tests
+     and their limits.
 
 
 14.3  DIVERGENCES FROM THE DRIVER THAT RIPlib MAKES DELIBERATELY
@@ -394,10 +396,12 @@ rather than a slogan.
           2   vertical CCW glyphs, top-to-bottom
           3   vertical CW  glyphs, top-to-bottom
 
-     Every '|Y' in the corpus uses direction 0 or 1, so the extension
-     displaces no shipped content.  The font number and size bounds ARE
-     enforced as the driver enforces them (0..10 and 1..10); it is only
-     the direction range that is wider on purpose.  See D-21.
+     Every '|Y' in the corpus uses direction 0 or 1. RIPlib validates
+     both digits of the font (0..10), direction and size (1..10)
+     before narrowing to bytes. Both implementations reject more
+     than one justification flag on either axis. See §2.7 and D-21.
+     The rotations above apply to RIPlib's stroke renderer. Bitmap
+     graphics text retains a horizontal 8×16 cell (§8.1).
 
 14.3.6  SLOT PROTECTION
 
@@ -687,6 +691,21 @@ rather than a slogan.
 
      OPEN: 2P geometry, independent offscreen storage, other resource-table
      storage, and complete reset side effects remain separate boundaries.
+
+14.3.14  '|w' STANDARD TEXT WINDOW COORDINATES
+
+     RIPtel 3.x uses inclusive column and row numbers for |w. RIPlib
+     defaults to pixels for existing callers. Set tw_use_cells after
+     rip_init_first(), or pass --text-cells to rip2ppm, to select the
+     five standard grids in §2.34. Explicit full grids render locally.
+     Full-screen pixel windows retain host terminal passthrough.
+
+     In either mode zero coordinates and zero flags hide the current
+     window for any valid font. A matching definition restores the
+     saved cursor. In cell mode, a new definition enables wrap for any
+     nonzero flags. A repeated definition uses bit 0 and retains bits
+     1 and 2 in tw_flags. Their visual effects remain unverified.
+     RIPlib scales its own CP437 glyphs to 640×400 display cells.
 
 14.4  WHAT THIS REGISTER IS FOR
 ---------------------------------------------------------------------
@@ -1131,8 +1150,9 @@ remain: '|,' '|b' '|.' '|{' '|A' '|I' '|C' '|g' '|m' '|>' '|H' '|T'.
      0 and 1, reintroduced in the new code path.  A lesson learned in one
      function does not transfer to the next one by itself.
 
-     TWENTY-SEVEN REMAIN INVISIBLE, listed so the number is not
-     mistaken for zero:
+     At the 2026-08-15 snapshot, twenty-seven signatures remained
+     invisible to this comparison. The |w handler has since gained
+     an explicit four-mega2, two-mega1 signature.
 
           |: |A |C |I |O |Q |V |` |a |g |h |i |m |t |v |w |x |y |z
           |{ |1b |1e |1t |2ESC |2R |2s |3ESC

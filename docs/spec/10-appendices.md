@@ -28,7 +28,7 @@ LEVEL 0 — Core Drawing (no prefix):
      S    FILL_STYLE             4     !|S<pat><color>|
      s    FILL_PATTERN           18    !|s<p0>..<p7><color>|
      =    LINE_STYLE             8     !|=<style><upat><thick>|
-     Y    FONT_STYLE             6+    !|Y<font><dir><size>[<flags>]|
+     Y    FONT_STYLE             8     !|Y<font><dir><size><flags>|
      m    MOVE                   4     !|m<x><y>|
      g    GOTOXY                 4     !|g<col><row>|
      H    HOME                   0     !|H|
@@ -37,7 +37,7 @@ LEVEL 0 — Core Drawing (no prefix):
      E    ERASE_VIEW             0     !|E|
      >    ERASE_EOL              0     !|>|
      v    VIEWPORT               8     !|v<x0><y0><x1><y1>|
-     w    TEXT_WINDOW             10    !|w<x0><y0><x1><y1><wr><fs>|
+     w    TEXT_WINDOW            10    !|w<x0><y0><x1><y1><flags><fs>|
      Q    SET_PALETTE             32    !|Q<c0>..<c15>|
      a    ONE_PALETTE             4     !|a<idx><color>|
      L    LINE                   8     !|L<x0><y0><x1><y1>|
@@ -106,14 +106,19 @@ LEVEL 0 — Extended Commands (v2.0+):
       are conjugate-radius endpoints, S/E are ray points. These are
       not rectangles or polygon vertices. Stamp slots moved to |3..)
 
+     |Y requires the last pair even for 1.54 streams, which send 00.
+     RIPtel 3.x uses the pair for alignment (§2.7). Standard |w uses
+     inclusive cell coordinates. Set tw_use_cells for this behavior in
+     RIPlib. The default retains legacy pixel coordinates (§2.34).
+
 LEVEL 1 — Interactive (prefix '1'):
 
      Cmd  Name                   Args  Format
      ---  --------------------   ----  ---------------------------
      K    KILL_MOUSE             0     !|1K|
-     M    MOUSE_REGION           var   !|1M<x0><y0>..<text>|
+     M    MOUSE_REGION           var   !|1M<num><x0><y0><x1><y1><clk><clr><hotkey><res><text>|
      B    BUTTON_STYLE           30    !|1B<wid><hgt>..<res>|
-     U    BUTTON                 var   !|1U<x0><y0>..<text>|
+     U    BUTTON                 var   !|1U<x0><y0><x1><y1><hotkey><flags><res><text>|
      C    GET_IMAGE              9     !|1C<x0><y0><x1><y1><r>|
      P    PUT_IMAGE              6     !|1P<x><y><mode>|
      T    BEGIN_TEXT             10    !|1T<x0><y0><x1><y1><r>|
@@ -134,6 +139,13 @@ LEVEL 1 — Interactive (prefix '1'):
      V    SET_VIEWPORT_EXT       9     !|1V<x0><y0><x1><y1><scale>|
      X    CLIPBOARD_OP           var   !|1X<op>[<params>]|
      R    READ_SCENE             var   !|1R<filename>|
+
+     |1M has a 17-character prefix at the default coordinate width.
+     Send 00 for num, one digit each for clk and clr, then five zeros
+     for RIPscrip 1.54. RIPtel 3.x and RIPlib read the first two of
+     those five digits as an optional hotkey (0–255). Supply nonempty
+     host text. Plain clicks send the decoded text without adding CR.
+     Use ^M for an explicit CR. See §3.2 for fields and §3.4 for buttons.
 
      (1R is PRESENT in the driver as RIP_ReadScene and is NOT a
       RIPlib extension.  Only 1V and 1X are RIPlib-original — see
@@ -371,12 +383,13 @@ v3.0:  DLL-based implementation (RIPSCRIP.DLL, 592KB PE32).
        menu/dialog/scrollbar widgets, host refresh, chord drawing.
        Never formally published as a specification.
 
-v3.1:  RIPlib extensions. AND+NOT write modes, CCW text,
-       corrected vertical direction, font attribute rendering,
-       13 native fill patterns, FPU curves/trig, scanline pie fill,
-       patterned flood fill, palette index correction (240-255),
-       port alpha/compositing/zorder. Backward-compatible with
-       all prior versions.
+v3.1:  RIPlib extensions and renderer changes. Directions 2 and 3
+       advance downward with counterclockwise and clockwise stroke
+       glyphs respectively. Direction 1 retains the 1.54 bottom-to-top
+       convention. RIPtel rejects directions 2 and 3. See §A2G.2.
+       Renderer changes include font attributes, fill patterns, FPU
+       curves/trig, scanline pie fill, patterned flood fill, palette
+       index correction (240-255) and port alpha/compositing/zorder.
 
 
 =====================================================================

@@ -78,7 +78,7 @@ to the exact upstream lines at the pinned revision.
 | Commands | DLL layout | bbs-land layout | Effect |
 |---|---|---|---|
 | `\|1I` | `n n 1 1 1 1 1` | `n n 2 1 1 1` | Same default total, different subdivision |
-| `\|1M` | `2 n n n n 1 1 2 3` | `2 n n n n 1 1 5` | Same total, merged reserved fields |
+| `\|1M` | `2 n n n n 1 1 2 3` | `2 n n n n 1 1 5` | Same total. RIPtel reads a hotkey from the first pair of the five 1.54 reserved digits (§12 D-15). |
 | `\|1R` | `2 6` | `8` | Same prefix total, different subdivision |
 | `\|1T` | `n n n n 1 1` | `n n n n 2` | Same total, merged fields |
 | `\|1w` | `1 3` | `4` | Same total, missing separate mode field |

@@ -20,14 +20,14 @@ the CP437 source data:
      CP437 8×8    8×8     1 bit/pixel  256 (0x00-0xFF)
      CP437 8×16   8×16    1 bit/pixel  256 (0x00-0xFF)
 
-IMPLEMENTATION NOTE (RIPlib): the protocol parser renders bitmap text
-with the 8×16 face exclusively — every command-driven text path uses
-`cp437_8x16`. The 8×8 table ships in the font set and is available to
-direct `draw_text()` callers (the `examples/demo.c` program uses it),
-but no RIPscrip command selects it: the `font_size` field scales the
-BGI *stroke* fonts, not the bitmap face, and the original DLL likewise
-rejected the 8×8 bitmap for metrics-dependent text. An 8×16-only bitmap
-face is therefore the intended behaviour, not a missing feature.
+For graphics text (|T and |@), RIPlib uses `cp437_8x16` for font 0.
+The |Y size field scales BGI stroke fonts. Bitmap graphics text retains
+its 8-pixel advance and horizontal glyph orientation.
+
+Standard text windows (|w) have their own font selector. In the opt-in
+cell mode, RIPlib scales `cp437_8x8` into the device cells for window
+fonts 0 and 1 and `cp437_8x16` for fonts 2 through 4. Legacy pixel
+windows use 8×16 glyphs. See §2.34 for all five grid sizes.
 
 CP437 is the IBM PC code page 437 character set, which includes
 ASCII printable characters (0x20-0x7E), accented letters
@@ -42,15 +42,10 @@ Glyph data layout:
      8×16 font:  ch * 16 + row → 1 byte per row, 16 rows per glyph
                  Total: 256 × 16 = 4,096 bytes
 
-Bit ordering:
-
-     8×8:    LSB-first (bit 0 = leftmost pixel)
-             Bit 0 = leftmost pixel, Bit 7 = rightmost pixel
-             NOTE: CP437 source data is MSB-first. RIPlib reverses
-             bits at init time for draw_text compatibility.
-
-     8×16:   MSB-first (standard PC convention)
-             Bit 7 = leftmost pixel, Bit 0 = rightmost pixel
+Both bundled CP437 tables use bit 7 for the leftmost pixel. The
+cell renderer reads the bits in this order. The direct draw_text()
+API interprets heights up to 8 as LSB-first character ROM data.
+Callers passing 8×8 CP437 to that API must reverse each row's bits.
 
 Rendering:
 
@@ -256,13 +251,16 @@ Direction transforms (applied to scaled dx, dy):
           screen_x = ox + dx
           screen_y = oy - dy        (Y inverted)
 
-     Direction 1 (CW, v3.1):
-          screen_x = ox + dy
-          screen_y = oy + dx        (screen-CW rotation)
-
-     Direction 2 (CCW, v3.1):
+     Directions 1 and 2 (counterclockwise):
           screen_x = ox - dy
-          screen_y = oy - dx        (screen-CCW rotation)
+          screen_y = oy - dx
+
+     Direction 3 (clockwise):
+          screen_x = ox + dy
+          screen_y = oy + dx
+
+Within a stroke string, direction 1 advances upward, as specified in
+RIPscrip 1.54. RIPlib directions 2 and 3 advance downward. See §A2G.2.
 
 
 ---------------------------------------------------------------------
@@ -310,24 +308,32 @@ affect stroke fonts (IDs 1-10). The bitmap font ignores attributes.
 8.10  FONT JUSTIFICATION
 ---------------------------------------------------------------------
 
-Text justification is set via the flags parameter of
-RIP_FONT_STYLE (|Y). See §2.7 for flag bit definitions.
+RIP_FONT_STYLE (|Y) uses its last two digits for justification in
+RIPtel 3.x. RIPscrip 1.54 reserves this pair as 00. The driver and
+RIPlib reject a style with conflicting flags on either axis. The
+defaults below apply when processing |Y. Font 0 in direction 1
+defaults to right alignment. See §2.7 for the complete flag table.
 
-Horizontal justification:
-     LEFT (default): text starts at draw position
-     CENTER:         text centered on draw position
-     RIGHT:          text ends at draw position
+For horizontal graphics text with font 0, RIPlib positions the
+upper-left corner of its 8×16 bitmap cells as follows. X and Y are
+the device coordinates of the anchor and W is the string width.
 
-Vertical justification:
-     BOTTOM (default): text above draw position
-     CENTER:           text centered on draw position
-     TOP:              text below draw position
-     BASELINE:         text at draw position (no offset)
+     Horizontal    Wire bit      Left edge
+     Left          0x01          X           (default)
+     Right         0x02          X - W
+     Center        0x04          X - W/2
 
-Justification is applied by measuring the string width
-(bgi_font_string_width) and offsetting the draw position
-before rendering. The measurement uses the width table
-without rendering any strokes.
+     Vertical      Wire bit      Top edge
+     Top           0x08          Y           (default)
+     Bottom        0x10          Y - 16
+     Baseline      0x20          Y - 14
+     Center        0x40          Y - 8
+
+For example, !|Y00000100| and !|Y00000109| both select left/top.
+!|Y0000010W| selects baseline alignment. The 14-pixel ascent comes
+from RIPlib's CP437 cell. Native Windows font metrics may differ.
+Stroke text uses bgi_font_string_width() and the selected font's
+scaled top metric, with strokes drawn relative to their baseline.
 
 
 =====================================================================

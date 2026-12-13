@@ -3,12 +3,11 @@
 ==       SEGMENT 6: v3.1 EXTENSIONS (§A2G.1 - §A2G.7)              ==
 =====================================================================
 
-The §A2G extensions are additions to the RIPscrip protocol that go
-beyond what TeleGrafix shipped in RIPSCRIP.DLL v3.0.7 (October 1997).
-All extensions are backward-compatible — they use existing command
-fields, previously unused parameter ranges, new command letters not
-in the v3.0 table, or new $VARIABLE$ names.  A v3.0 client receiving
-v3.1 traffic sees the additions as either no-ops or as literal text.
+The §A2G sections cover RIPlib extensions and renderer changes.
+The TeleGrafix driver identified in §12.1 reports 3.00.04. Check the
+individual command before sending an extension to an older client.
+For example, the driver rejects an entire |Y style change if the
+direction is 2 or 3.
 
 Protocol versioning:
 
@@ -88,61 +87,23 @@ circles, fills, text, copy operations, etc.
 §A2G.2  VERTICAL TEXT DIRECTION CORRECTION
 ---------------------------------------------------------------------
 
-The Borland BGI v1.54 specification defines VERT_DIR (direction=1)
-as "bottom to top" — the first character of the string is placed
-at the origin (bottom), and subsequent characters advance upward
-(decreasing Y).
+RIPscrip 1.54 defines direction 1 as bottom to top (BGI VERT_DIR).
+An earlier RIPlib implementation used clockwise glyphs advancing
+downward for direction 1. Revision X3 on 2026-08-12 restored the
+documented meaning and moved the previous behavior to direction 3.
 
-This renders English text backwards on screen. Reading top-to-
-bottom, "HELLO" appears as "OLLEH". No known BBS sends vertical
-text commands, so this behavior was never observed in practice.
+RIPlib's stroke renderer uses these advances within a string.
 
-REVISED 2026-08-12 (X3).  v3.1 originally REDEFINED direction 1 to
-render top-to-bottom.  That made content authored against either
-side read upside-down on the other, for no gain: the 1.54 wording
-is a statement of intent, not a defect report, and bottom-to-top is
-the conventional orientation for a rotated axis label.
+     Direction     Glyph rotation     Advance         Availability
+         0         Horizontal         Right           RIPscrip 1.54
+         1         Counterclockwise   Up              RIPscrip 1.54
+         2         Counterclockwise   Down            RIPlib
+         3         Clockwise          Down            RIPlib
 
-Direction 1 has been restored to its documented meaning, and the
-corrected top-to-bottom rendering moved to a NEW value, 3:
-
-     Direction 0: Horizontal, left to right (unchanged)
-     Direction 1: Vertical, BOTTOM TO TOP, CCW glyphs  (BGI VERT_DIR,
-                  as the 1.54 specification defines it)
-     Direction 2: Vertical, top to bottom, CCW glyph rotation
-     Direction 3: Vertical, top to bottom, CW  glyph rotation
-                  (this is what direction 1 did before the revision)
-
-Note for '|26' SCALABLE_TEXT: a 90-degree rotation maps to direction
-3, not 1 — mapping it to 1 would now run the text upward.
-
-For direction 1 (CW), characters are readable when tilting
-the head clockwise (right ear toward shoulder). This matches
-the English book spine convention (US/UK).
-
-For direction 2 (CCW), characters are readable when tilting
-the head counter-clockwise (left ear toward shoulder). This
-matches the French book spine convention.
-
-Both vertical directions advance the cursor downward (Y += width).
-The glyph rotation determines which way the reader tilts their
-head to read the text.
-
-Glyph coordinate transforms:
-
-     Direction 0 (horizontal):
-          screen_x = origin_x + stroke_dx
-          screen_y = origin_y - stroke_dy    (BGI Y inverted)
-
-     Direction 1 (CW, tilt head right):
-          screen_x = origin_x + stroke_dy
-          screen_y = origin_y + stroke_dx    (screen-CW rotation)
-
-     Direction 2 (CCW, tilt head left):
-          screen_x = origin_x - stroke_dy
-          screen_y = origin_y - stroke_dx    (screen-CCW rotation)
-
-     Wire format: !|Y010200|    (Triplex, dir=2 CCW, size 1)
+See §8.7 for the stroke coordinate transforms. RIPlib's bitmap
+graphics text renderer draws horizontally even when a vertical
+direction is stored. For |26 SCALABLE_TEXT, RIPlib maps a 90-degree
+rotation to direction 3 and a 270-degree rotation to direction 2.
 
 
 ---------------------------------------------------------------------
@@ -329,29 +290,20 @@ switching between protocols.
 
 
 ---------------------------------------------------------------------
-§A2G.7  EXTENDED TEXT DIRECTION (CCW)
+§A2G.7  EXTENDED TEXT DIRECTIONS
 ---------------------------------------------------------------------
 
-The RIP_FONT_STYLE (|Y) command's direction field is extended
-from two values to three:
+RIP_FONT_STYLE (|Y) takes four two-digit fields. The last pair is
+reserved as 00 in 1.54 and carries alignment flags in RIPtel 3.x
+(§2.7). These examples select Triplex, size 1.
 
-     dir=0: Horizontal, left to right          (v1.54)
-     dir=1: Vertical CW, top to bottom         (v3.1 corrected)
-     dir=2: Vertical CCW, top to bottom         (v3.1 new)
+     !|Y01010100|    Bottom to top, counterclockwise glyphs
+     !|Y01020100|    Top to bottom, counterclockwise glyphs (RIPlib)
+     !|Y01030100|    Top to bottom, clockwise glyphs (RIPlib)
 
-See §A2G.2 for the full description of the direction correction
-and the glyph rotation coordinate transforms.
-
-The direction field is a 2-digit MegaNum (range 0-1295), so
-values 0-2 are a small subset of the available range. Values
-3-35 are reserved for future use (e.g., arbitrary angle
-rotation with FPU, if needed).
-
-     Wire format: !|Y010200|    (Triplex, dir=2, size 1)
-
-Direction validation:
-     dir > 2 → command rejected (no state change)
-     dir 0-3 → stored in s->font_dir
+RIPtel slot 74 accepts directions 0 and 1. RIPlib accepts 0 through
+3. An out-of-range direction leaves the entire previous style intact.
+See §A2G.2 for the direction history and §14.3.5 for the driver check.
 
 
 =====================================================================

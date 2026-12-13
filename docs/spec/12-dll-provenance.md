@@ -2320,12 +2320,10 @@ D-20 LENGTH GATES AUDITED AS A CLASS.  Recorded 2026-08-13.
      command for another reason.  Checking the whole table at once found
      fifteen more.
 
-     The rule: a handler's gate should admit exactly its record's fixed
-     total.  Looser, and a truncated command is acted on with fields
-     read past its end; tighter, and valid input is dropped.  A trailing
-     string may legitimately be EMPTY -- a mouse region with no host
-     command, a button with no label -- so the gate is measured against
-     the fixed prefix, not prefix+1.
+     The fixed prefix sets the minimum number of numeric characters.
+     A trailing string can impose a separate requirement. For example,
+     slot 101 needs a nonempty host command after the 17 characters
+     of '|1M'. D-15 records the separate validation.
 
      Tightened, each first checked against shipped scenes:
 
@@ -2629,7 +2627,8 @@ D-15 THE MOUSE-REGION AND BUTTON PATH: THREE DEFECTS FOUND WHILE
      'resetafter'; bbs-land names them clk and clr.  Three independent
      sources, one layout.  RIPlib read args[5]+args[6] as a single
      2-digit hotkey and then took its MF_SEND_CHAR / MF_RADIO /
-     MF_TOGGLE bits from p[12] -- which the record types as reserved.
+     MF_TOGGLE bits from p[12], the first digit of the pair that
+     RIPscrip 1.54 reserves and RIPtel 3.x uses for a hotkey.
 
      The corpus settles the impact.  Across 36 '|1M' commands in 22
      scenes:
@@ -2639,12 +2638,25 @@ D-15 THE MOUSE-REGION AND BUTTON PATH: THREE DEFECTS FOUND WHILE
           char 12 (res)   '0' x36             <- RIPlib's "flags"
           chars 13-16     '0' x36
 
-     So the old hotkey was always the constant 36, the old flags were
-     always 0 -- SEND_CHAR, RADIO and TOGGLE could never fire from
-     content -- and clk, set on 35 of 36 regions, was never captured.
-     RIP_MOUSE has no hotkey field at all.  The text offset (17) was
-     correct throughout, so host command strings were never affected.
-     Fixed in v2.0.3; RIP_MF_INVERT and RIP_MF_RESET added.
+     The old interpretation produced 36 for '10' and 108 for '30'.
+     The flags were always zero. Every sample had the low inversion
+     bit set. The text offset of 17 was correct throughout.
+
+     RIPtel 3.x clarification. RVA 0xCF2B reads args[7] separately
+     from clk and clr. The DLL rejects an empty host command at
+     0xD014 and a hotkey above 255 at 0xD04B. At 0xD1CA it stores
+     a nonzero hotkey in byte +0x2B. The three remaining digits are
+     reserved. The 1.54 form puts five zeroes after clk and clr.
+
+     The DLL maps clk bits 0, 1 and 2 to masks 1, 32 and 64 at
+     0xD1A3. A nonzero clr sets mask 2. Ordinary clicks at 0x2C87C
+     use the low bit for inversion and send the decoded host text
+     even with a hotkey. No implicit CR is appended. A nonzero clr
+     requests reset after dispatch. See §3.2 for RIPlib's exposed
+     flags. scripts/dll-mouse-field-fixtures.py exercises validation,
+     assignment and repeated clicks up to the terminal callback.
+     This evidence does not establish keyboard dispatch or every
+     effect of the upper click bits.
 
      '|1U' RIP_Button PARSED ITS HOTKEY AND FLAGS AND DISCARDED THEM.
      Slot 107 records XY, XY, XY, XY, mega2, mega1, mega1 -- which is

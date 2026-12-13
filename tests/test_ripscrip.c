@@ -823,6 +823,185 @@ static void test_text_window_clamps_to_default(void) {
         FAIL("text window retained out-of-range coordinates");
 }
 
+static void test_hidden_text_window_preserves_graphics(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("w with zero coordinates and flags hides text for each standard font");
+    for (int font = 0; font < 5; ++font) {
+        char scene[] = "!|*|w0000000000|c0A|L00000100|#\r\n";
+        scene[14] = (char)('0' + font);
+        init_fixture(&s, &ctx);
+        feed_script(&s, &ctx, scene);
+        if (s.tw_active || !s.tw_hidden || draw_get_pixel(0, 0) != s.palette[10]) {
+            FAIL("hidden text window scrolled over a graphic at the origin"); return;
+        }
+        static uint8_t before[sizeof(fb)];
+        memcpy(before, fb, sizeof(fb));
+        feed_script(&s, &ctx, "ABC!\r\n!not a command\r\n");
+        if (memcmp(before, fb, sizeof(fb)) != 0) {
+            FAIL("hidden window rendered plain text"); return;
+        }
+        feed_script(&s, &ctx, "!|c0C|L00040104|#\r\n");
+        if (draw_get_pixel(0, 4) != s.palette[12]) {
+            FAIL("hidden window swallowed a subsequent graphics line"); return;
+        }
+        feed_script(&s, &ctx, "!|w0A0A1E1E10|\rA");
+        if (!s.tw_active || s.tw_hidden || s.tw_cur_x <= s.tw_x0) {
+            FAIL("a later standard window did not restore text"); return;
+        }
+        feed_script(&s, &ctx, "\r\n!|w0000000000|b05050F0F0F0F00000000|");
+        if (s.tw_hidden || !s.tw_active) {
+            FAIL("extended window did not restore text"); return;
+        }
+        feed_script(&s, &ctx, "w0000000000|*|");
+        if (s.tw_hidden || s.tw_active) {
+            FAIL("reset did not restore the default terminal"); return;
+        }
+    }
+    PASS();
+}
+
+static void test_hidden_text_window_retains_definition(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("w validates before hiding and reuses the same window on restore");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|w0A0A1E0U10|");
+    int16_t cursor_y = s.tw_cur_y + 5;
+    s.tw_cur_y = cursor_y;
+    feed_script(&s, &ctx, "w0000000005|"); /* illegal font */
+    if (!s.tw_active || s.tw_hidden || s.tw_cur_y != cursor_y) {
+        FAIL("invalid font changed a visible window"); return;
+    }
+    feed_script(&s, &ctx, "w0000000002|"); /* valid hide, font 2 */
+    if (!s.tw_hidden || s.tw_active || s.tw_cur_y != cursor_y ||
+        s.tw_font_size != 0 || !s.tw_wrap || s.tw_x1 != 50 || s.tw_y1 != 30) {
+        FAIL("hide replaced the existing window"); return;
+    }
+    feed_script(&s, &ctx, "w0A0A1E0U80|"); /* illegal flags */
+    if (!s.tw_hidden || s.tw_active) {
+        FAIL("invalid flags re-enabled a hidden window"); return;
+    }
+    feed_script(&s, &ctx, "w0A0A1E0U20|");
+    if (s.tw_hidden || !s.tw_active || s.tw_cur_y != cursor_y || s.tw_wrap) {
+        FAIL("restore lost the cursor or used flag 2 as wrap"); return;
+    }
+    feed_script(&s, &ctx, "w0A0A1E0U50|");
+    if (!s.tw_wrap || s.tw_cur_y != cursor_y) {
+        FAIL("flag 5 did not enable wrap on the same window"); return;
+    }
+    PASS();
+}
+
+static void test_standard_text_cells(void) {
+    /* RIPtel slot 69. Sort first, then clamp both corners to the
+     * selected grid. Stored pixel bounds in RIPlib are inclusive. */
+    const int cw[] = {8,7,8,7,16}, ch[] = {8,8,14,14,14};
+    const int right[] = {639,636,639,636,639}, bottom[] = {343,343,349,349,349};
+    rip_state_t s; comp_context_t ctx;
+    TEST("standard |w uses five cell sizes, sorted corners and grid limits");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    for (int font = 0; font < 5; ++font) {
+        char scene[] = "!|*|wZZZZ030700|\rA";
+        scene[14] = (char)('0' + font);
+        feed_script(&s, &ctx, scene);
+        if (!s.tw_cells || !s.tw_active || s.tw_hidden || s.tw_font_size != font ||
+            s.tw_x0 != 3*cw[font] || s.tw_x1 != right[font] || s.tw_y0 != 7*ch[font] ||
+            s.tw_y1 != bottom[font] || s.tw_cur_x != 4*cw[font] ||
+            s.tw_cur_y != 8*ch[font]) {
+            FAIL("incorrect text cell or cursor position"); return;
+        }
+        feed_script(&s, &ctx, "\n");
+        if (s.tw_cur_y != 8*ch[font] + (font < 2 ? 9 : 16)) {
+            FAIL("incorrect display row height"); return;
+        }
+        /* CP437 full blocks expose the exact device rectangle. Test
+         * both the final column and row, including the 7-wide fonts. */
+        char blocks[] = "!|*|w0408030710|\r\xDB\xDB\xDB\xDB";
+        blocks[14] = (char)('0' + font);
+        feed_script(&s, &ctx, blocks);
+        int top = 8*ch[font], height = font < 2 ? 18 : 32;
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                bool inside = y >= top && y < top + height &&
+                              x >= 3*cw[font] && x < 5*cw[font];
+                if ((fb[y*W+x] == s.palette[15]) != inside) {
+                    FAIL("text ink missed or exceeded a cell boundary"); return;
+                }
+            }
+        }
+        feed_script(&s, &ctx, "\r\n");
+    }
+    feed_script(&s, &ctx, "!|w0000ZZZZ02|");
+    if (!s.tw_cells || !s.tw_active || s.tw_x1 != 639 || s.tw_y1 != 349) {
+        FAIL("explicit full grid fell through to host ANSI"); return;
+    }
+    feed_script(&s, &ctx, "b05050F0F0F0000000000|"); /* zero height */
+    if (!s.tw_cells || s.tw_x0 || s.tw_y0 || s.tw_x1 != 639 || s.tw_y1 != 349) {
+        FAIL("rejected extended window damaged the active cell grid"); return;
+    }
+    feed_script(&s, &ctx, "b05050F0F0F0F00000000|");
+    if (s.tw_cells || !s.tw_active || s.tw_x0 != 5 || s.tw_x1 != 15) {
+        FAIL("standard cell mode changed extended window geometry"); return;
+    }
+    rip_session_reset(&s);
+    if (s.tw_use_cells && !s.tw_cells && !s.tw_active && !s.tw_flags) PASS();
+    else FAIL("session reset lost the option or retained a live definition");
+}
+
+static void test_standard_text_flags(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("standard |w distinguishes fresh and repeated flags and preserves the cursor");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    for (int flags = 0; flags < 8; ++flags) {
+        char scene[] = "!|*|w0307040802|";
+        scene[13] = (char)('0' + flags);
+        feed_script(&s, &ctx, scene);
+        if (s.tw_wrap != (flags != 0) || s.tw_flags != (flags != 0)) {
+            FAIL("fresh window did not use the nonzero wrap test"); return;
+        }
+        s.tw_cur_x += 8;
+        feed_script(&s, &ctx, "w0000000004|");
+        if (!s.tw_hidden || s.tw_active) { FAIL("cell window did not hide"); return; }
+        feed_script(&s, &ctx, scene + 4);
+        if (s.tw_flags != flags || s.tw_wrap != (flags & 1) ||
+            s.tw_cur_x != 32 || s.tw_hidden || !s.tw_active) {
+            FAIL("repeated window flags or cursor changed"); return;
+        }
+        feed_script(&s, &ctx, "#\r\n");
+    }
+    PASS();
+}
+
+static void test_standard_text_edges(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("standard |w includes its final column and confines wrapping and scrolling");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0202030302|\rAAAA");
+    if (draw_get_pixel(19,34) != s.palette[15] || draw_get_pixel(27,34) != s.palette[15] ||
+        draw_get_pixel(35,34) || draw_get_pixel(19,50)) {
+        FAIL("unwrapped text escaped its two cells"); return;
+    }
+    feed_script(&s, &ctx, "\r\n!|*|w0202030312|\rAAA");
+    if (s.tw_cur_x != 24 || s.tw_cur_y != 48 ||
+        draw_get_pixel(27,34) != s.palette[15] || draw_get_pixel(19,50) != s.palette[15]) {
+        FAIL("wrap consumed a valid final column or used the wrong row"); return;
+    }
+    feed_script(&s, &ctx, "\r\n");
+    if (s.tw_cur_y != 48 || draw_get_pixel(19,34) != s.palette[15] ||
+        draw_get_pixel(27,34) == s.palette[15] || draw_get_pixel(19,50) == s.palette[15]) {
+        FAIL("scroll failed to keep the final row in bounds"); return;
+    }
+    feed_script(&s, &ctx, "!|*|w0000000014|\rA");
+    if (!s.tw_active || s.tw_hidden || draw_get_pixel(6,2) != s.palette[15]) {
+        FAIL("one-cell window lost the character on its right edge"); return;
+    }
+    PASS();
+}
+
 static void test_unsafe_file_query_does_not_queue_request(void) {
     rip_state_t s;
     comp_context_t ctx;
@@ -1183,7 +1362,7 @@ static void test_l1_mouse_region_define(void) {
      * mega2, XY x4, mega1, mega1, mega2, mega3, and the 1.54 spec names them
      * 'invertable' and 'resetafter'.  RIPlib read them as one 2-digit hotkey
      * and took its flag bits from the reserved column at p[12].  RIP_MOUSE
-     * carries no hotkey field at all.  This header shape matches the corpus
+     * uses zero reserved digits here.  This header shape matches the corpus
      * exactly (e.g. FONTS.RIP: "00VJAAWNBA1000000"). */
     feed_script(&s, &ctx, "!|1M010A0A1E0U1000000HELLO|");
     if (s.num_mouse_regions == 1 &&
@@ -2647,19 +2826,107 @@ static void test_mouse_click_dispatches_host_string(void) {
     rip_state_t s;
     comp_context_t ctx;
 
-    TEST("mouse click on active region pushes host text to TX");
+    TEST("1M clicks repeat without an implicit Return");
     init_fixture(&s, &ctx);
-    /* 1M region #1 at (10,10)-(50,30) hotkey=A flags=0 host=GO. */
-    feed_script(&s, &ctx, "!|1M010A0A1E0U1T00000GO|");
+    feed_script(&s, &ctx, "!|1M000A0A1E0U1000000~S|#\r\n");
     if (s.num_mouse_regions != 1) { FAIL("setup: 1M missed"); return; }
     tx_reset();
-    /* Click inside the region (in card pixel space). */
+    rip_mouse_event_state(&s, 25, 20, false);
     rip_mouse_event_state(&s, 25, 20, true);
-    /* Expect "GO\r" pushed to TX. */
-    if (tx_len == 3 && memcmp(tx_capture, "GO\r", 3) == 0)
+    rip_mouse_event_state(&s, 25, 20, true);
+    if (tx_len == 4 && memcmp(tx_capture, "~S~S", 4) == 0 &&
+        s.num_mouse_regions == 1 && s.mouse_regions[0].active)
         PASS();
     else
-        FAIL("click did not dispatch host text");
+        FAIL("1M repeated click changed the payload or disabled a live field");
+}
+
+static void test_mouse_field_hotkey(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1M stores the RIPtel hotkey without replacing the click payload");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1E0U" "10" "2G" "000" "GO|");
+    tx_reset();
+    rip_mouse_event_state(&s, 25, 20, true);
+    if (s.num_mouse_regions == 1 && s.mouse_regions[0].hotkey == 'X' &&
+        (s.mouse_regions[0].flags & RIP_MF_INVERT) &&
+        tx_len == 2 && !memcmp(tx_capture, "GO", 2))
+        PASS();
+    else FAIL("1M hotkey confused with flags or payload");
+}
+
+static void test_mouse_field_rejections(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1M rejects empty commands and hotkeys above 255 without consuming slots");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1E0U0000000|1M000A0A1E0U0074000A|"
+                           "1M000A0A1E0U00ZZ000B|1M000A0A1E0U0073000C|");
+    if (s.num_mouse_regions == 1 && s.mouse_regions[0].hotkey == 255 &&
+        s.mouse_regions[0].text_len == 1 && s.mouse_regions[0].text[0] == 'C')
+        PASS();
+    else FAIL("1M command or hotkey validation mismatch");
+}
+
+static void test_mouse_plain_field_controls(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1M interprets explicit control characters on each click");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1E0U0000000GO^M^j^^M^?^|");
+    tx_reset();
+    rip_mouse_event_state(&s, 25, 20, true);
+    rip_mouse_event_state(&s, 25, 20, true);
+    const char want[] = "GO\r\n^M^?^GO\r\n^M^?^";
+    if (tx_len == sizeof(want)-1 && !memcmp(tx_capture, want, sizeof(want)-1))
+        PASS();
+    else
+        FAIL("1M control expansion did not preserve the original command");
+}
+
+static void test_mouse_plain_field_escape_edges(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1M preserves unrecognized codes and expands backticks and punctuation");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1E0U0200000`m`j``^@^^`^A^z^[^]^_^|");
+    tx_reset();
+    rip_mouse_event_state(&s, 25, 20, true);
+    /* A backtick followed by a caret encodes 0x1e. */
+    const char want[] = "\r\n`^@^\x1e" "A\x1a\x1b\x1d\x1f^";
+    if (!s.num_mouse_regions && tx_len == sizeof(want)-1 &&
+        !memcmp(tx_capture, want, sizeof(want)-1)) PASS();
+    else FAIL("1M clear=2 or control code expansion differed from RIPtel");
+}
+
+static void test_mouse_plain_field_reset(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1M clr=1 resets the scene after dispatch");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|c04|1M000A0A1E0U0000000OLD|1M000A0A1E0U0100000X|");
+    tx_reset();
+    rip_mouse_event_state(&s, 25, 20, true);
+    if (tx_len == 1 && tx_capture[0] == 'X' && s.num_mouse_regions == 0 &&
+        s.draw_color == 15)
+        PASS();
+    else
+        FAIL("1M clr=1 did not transmit and reset");
+}
+
+static void test_mouse_plain_field_then_button(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1K permits 1U to reuse a former 1M slot");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1E0U1000000OLD|1K|1U0A0A1E0U0000<>LABEL<>GO|");
+    tx_reset();
+    rip_mouse_event_state(&s, 25, 20, true);
+    if (tx_len == 3 && !memcmp(tx_capture, "GO\r", 3))
+        PASS();
+    else
+        FAIL("1U dispatch inherited 1M semantics");
 }
 
 static void test_mouse_radio_deselects_others(void) {
@@ -2753,7 +3020,7 @@ static void test_mouse_click_uses_latest_overlapping_region(void) {
     feed_script(&s, &ctx, "!|1M020A0A1E1E0000000NEW|");
     tx_reset();
     rip_mouse_event_state(&s, 15, 20, true);
-    if (tx_len == 4 && memcmp(tx_capture, "NEW\r", 4) == 0)
+    if (tx_len == 3 && memcmp(tx_capture, "NEW", 3) == 0)
         PASS();
     else
         FAIL("older overlapping mouse region won the hit test");
@@ -4037,13 +4304,12 @@ static void test_global_mouse_event_dispatches(void) {
     TEST("rip_mouse_event_ext routes through g_rip_state");
     init_fixture(&s, &ctx);
     rip_init_first(&s);
-    /* Define mouse region #0 at (10,10)-(50,50) hotkey=0 flags=0
-     * host="X".  Expect "X\r" pushed to TX on a click inside. */
+    /* This field requests one printable byte only. */
     feed_script(&s, &ctx, "!|1M000A0A1E1E0000000X|");
     if (s.num_mouse_regions != 1) { FAIL("setup: 1M missed"); return; }
     tx_reset();
     rip_mouse_event_ext(20, 20, true);
-    if (tx_len == 2 && memcmp(tx_capture, "X\r", 2) == 0)
+    if (tx_len == 1 && tx_capture[0] == 'X')
         PASS();
     else
         FAIL("rip_mouse_event_ext did not dispatch host string");
@@ -4894,8 +5160,8 @@ static void test_level1_kill_enclosed_mouse_fields(void) {
     TEST("|1k honours its flags field (0 = kill nothing, 1 = contained)");
     init_fixture(&s, &ctx);
     /* two fields: one inside (10,10)-(50,50), one well outside */
-    feed_script(&s, &ctx, "!|1M0A0A1414000000inside|\r\n");
-    feed_script(&s, &ctx, "!|1M64646E6E000000outside|\r\n");
+    feed_script(&s, &ctx, "!|1M000A0A14140000000inside|\r\n");
+    feed_script(&s, &ctx, "!|1M0064646E6E0000000outside|\r\n");
     if (s.num_mouse_regions != 2) { FAIL("setup: expected two regions"); return; }
     /* flags=0 must kill NOTHING — the TeleGrafix reference is explicit that
      * one of 1/2/4 must be supplied for any field to be deleted. */
@@ -5002,6 +5268,69 @@ static void test_l0_one_palette_rejects_out_of_range(void) {
     }
 }
 
+static void test_l0_font_alignment(void) {
+    /* RIPtel slot 74, then the default font placement path (0x415B5).
+     * At (100,70) the device anchor is (100,80). The six letters occupy
+     * 48 pixels. CP437 A has ink in columns 1..6 and rows 2..13.
+     * Only the alignment is driver-derived, not those bitmap metrics. */
+    static const struct {
+        const char *script;
+        int left, top;
+    } cases[] = {
+        {"!|c0F|Y00000100|@2S1YAAAAAA|", 100, 80}, /* default left/top */
+        {"!|c0F|Y00000109|@2S1YAAAAAA|", 100, 80}, /* explicit left/top */
+        {"!|c0F|Y00000102|@2S1YAAAAAA|",  52, 80}, /* right */
+        {"!|c0F|Y00000104|@2S1YAAAAAA|",  76, 80}, /* center */
+        {"!|c0F|Y0000010G|@2S1YAAAAAA|", 100, 64}, /* bottom */
+        {"!|c0F|Y0000010W|@2S1YAAAAAA|", 100, 66}, /* baseline */
+        {"!|c0F|Y0000011S|@2S1YAAAAAA|", 100, 72}, /* middle */
+        {"!|c0F|Y00000100|m0000|TAAAAAA|", 0, 0}  /* top row remains visible */
+    };
+    rip_state_t s; comp_context_t ctx;
+    TEST("|Y default and explicit font-0 anchors match RIPtel");
+    init_fixture(&s, &ctx);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        int x0, y0, x1, y1;
+        memset(fb, 0, sizeof(fb));
+        feed_script(&s, &ctx, cases[i].script);
+        painted_bbox(&x0, &y0, &x1, &y1);
+        if (x0 != cases[i].left + 1 || x1 != cases[i].left + 46 ||
+            y0 != cases[i].top + 2 || y1 != cases[i].top + 13) {
+            FAIL(cases[i].script);
+            return;
+        }
+    }
+    PASS();
+}
+
+static void test_l0_font_conflicting_flags(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|Y conflicting flags reject the entire style change");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|Y00000109|Y01000403|Y0200050O|");
+    if (s.font_id == 0 && s.font_size == 1 && s.font_hjust == 0 && s.font_vjust == 2)
+        PASS();
+    else
+        FAIL("expected left/top font 0 after conflicting horizontal and vertical flags");
+}
+
+static void test_l0_font_arguments_before_narrowing(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|Y validates both digits before conversion to an 8-bit style");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|Y0000011U|"); /* right/middle */
+    /* 74 = 256 and 75 = 257 in base 36. None may wrap to 0 or 1. */
+    const char *commands[] = {"Y74000100|", "Y00740100|", "Y00007500|"};
+    for (size_t i = 0; i < sizeof(commands)/sizeof(commands[0]); i++) {
+        feed_script(&s, &ctx, commands[i]);
+        if (s.font_id != 0 || s.font_dir != 0 || s.font_size != 1 ||
+            s.font_hjust != 2 || s.font_vjust != 1) {
+            FAIL(commands[i]); return;
+        }
+    }
+    PASS();
+}
+
 static void test_l0_font_style_rejects_bad_font_number(void) {
     rip_state_t s; comp_context_t ctx;
     TEST("|Y rejects a font number above 10 (D-21)");
@@ -5078,11 +5407,9 @@ static void test_preproc_unknown_directive_passes_through(void) {
  * Not all thirteen are testable, and the ones that are not are listed
  * in 14.2.3 rather than given a test that proves nothing.  Where the two
  * readings describe the SAME wire bytes and differ only in how they name
- * a reserved span -- '|1M's res:2+res:3 against res:5, '|1T's res:1+res:1
- * against res:2 -- there is no behaviour to observe, because RIPlib reads
- * neither field.  A test there would assert its own fixture.  What IS
- * testable in those cases is the total width, which is what a consumer
- * actually depends on, so that is what is pinned.
+ * a reserved span (e.g. '|1T's res:1+res:1 against res:2), only the
+ * total width matters. For '|1M' the RIPtel hotkey is also observable
+ * when the first pair of the five 1.54 reserved digits is nonzero.
  * ──────────────────────────────────────────────────────────────────── */
 
 /* 14.2.1 -- TOTALS DIFFER.  These seven desynchronise a consumer that
@@ -7171,6 +7498,11 @@ int main(void) {
     test_overlong_upload_name_rejected();
     test_viewport_clamps_to_screen();
     test_text_window_clamps_to_default();
+    test_hidden_text_window_preserves_graphics();
+    test_hidden_text_window_retains_definition();
+    test_standard_text_cells();
+    test_standard_text_flags();
+    test_standard_text_edges();
     test_unsafe_file_query_does_not_queue_request();
     test_unsafe_load_icon_does_not_queue_request();
     test_duplicate_icon_insert_is_deduplicated();
@@ -7270,6 +7602,12 @@ int main(void) {
     test_preproc_if_with_app_var();
     test_preproc_if_with_app_var_false();
     test_mouse_click_dispatches_host_string();
+    test_mouse_field_hotkey();
+    test_mouse_field_rejections();
+    test_mouse_plain_field_controls();
+    test_mouse_plain_field_escape_edges();
+    test_mouse_plain_field_reset();
+    test_mouse_plain_field_then_button();
     test_mouse_radio_deselects_others();
     test_mouse_send_char_uses_hotkey();
     test_mouse_toggle_inverts_active();
@@ -7406,6 +7744,9 @@ int main(void) {
     test_level3_url_scheme_allowlist();
     test_level3_goto_url_rejects_control_chars();
     test_l0_one_palette_rejects_out_of_range();
+    test_l0_font_alignment();
+    test_l0_font_conflicting_flags();
+    test_l0_font_arguments_before_narrowing();
     test_l0_font_style_rejects_bad_font_number();
     test_preproc_directive_inside_command_payload();
     test_preproc_unknown_directive_passes_through();

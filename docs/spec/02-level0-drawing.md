@@ -244,16 +244,16 @@ Predefined line styles:
 
      Function:     Set Font Style
      Command:      |Y
-     Arguments:    font:2 dir:2 size:2 [flags:2]
-     Format:       !|Y<font><dir><size>[<flags>]|
-     Example:      !|Y010001|       Triplex, horiz, size 1
+     Arguments:    font:2 dir:2 size:2 flags:2
+     Format:       !|Y<font><dir><size><flags>|
+     Example:      !|Y00000100|     Default, horizontal, size 1, left/top
 
      Parameter   Width   Range   Description
      ---------   -----   -----   -----------
      font        2       0-10    Font ID (see table below)
-     dir         2       0-2     Text direction
+     dir         2       0-3     Text direction (2 and 3 are extensions)
      size        2       1-10    Character scale factor
-     flags       2       0-63    Justification (optional, v3.0+)
+     flags       2       MegaNum RIPtel justification flags (00 in 1.54)
 
 Font IDs:
 
@@ -276,28 +276,37 @@ Text directions:
      ID   Name    Rendering                              Version
      --   ----    ---------                              -------
      0    HORIZ   Left to right (standard)               v1.54
-     1    CW      Top to bottom, clockwise rotation      v3.1 *
-     2    CCW     Top to bottom, counter-clockwise        v3.1
-
-     * v3.1 CORRECTION: The original v1.54 spec defines direction 1
-       as "bottom to top" which renders English text backwards on
-       screen. v3.1 corrects this to top-to-bottom (readable).
-       No known BBS uses direction 1. See §A2G.7.
+     1    VERT    Bottom to top                           v1.54
+     2    CCW     Top to bottom, counter-clockwise       RIPlib
+     3    CW      Top to bottom, clockwise               RIPlib
 
 Justification flags (bits in flags parameter, v3.0+):
 
      Bit   Value   Horizontal
      ---   -----   ----------
-     1     0x02    Center
-     2     0x04    Right
-     (default)     Left
+     0     0x01    Left
+     1     0x02    Right
+     2     0x04    Center
+     (default)     Left (right for font 0 in direction 1)
 
      Bit   Value   Vertical
      ---   -----   --------
-     4     0x10    Center
-     5     0x20    Top
-     6     0x40    Baseline
-     (default)     Bottom
+     3     0x08    Top
+     4     0x10    Bottom
+     5     0x20    Baseline
+     6     0x40    Center
+     (default)     Top
+
+RIPtel rejects the entire style change if either axis has multiple
+alignment bits set. For horizontal font 0, flags 00 and 09 both
+select left/top. The MegaNum 0W (32) selects baseline alignment.
+
+Driver evidence (RIPSCRIP.DLL, MD5 bade8b1f4e467ac7ad4edb2639738d4c):
+slot 74 at RVA 0x1C87E validates the flags and supplies defaults.
+0x39808 translates them to BGI alignment, and 0x21A0 passes the
+font-0 alignment to the placement code at 0x415B5. This comparison
+covers the anchor. The DLL uses DEFAULT EX font metrics. RIPlib
+renders its own 8x16 bitmap with 14 rows above the baseline.
 
      Attributes: Sets font state for subsequent text commands.
 
@@ -806,17 +815,54 @@ this rectangle. Coordinates are in EGA space; y0 uses scale_y
 
      Function:     Set Text Window
      Command:      |w
-     Arguments:    x0:2 y0:2 x1:2 y1:2 wrap:1 font_size:1
-     Format:       !|w<x0><y0><x1><y1><wrap><fsize>|
+     Arguments:    x0:2 y0:2 x1:2 y1:2 flags:1 font_size:1
+     Format:       !|w<x0><y0><x1><y1><flags><fsize>|
 
-Defines the text window region in pixel coordinates.
+RIPtel interprets both corners as inclusive text cell coordinates.
+Set `s.tw_use_cells = true` after `rip_init_first(&s)`, or run
+`rip2ppm --text-cells input.rip output.ppm`, to select this behavior.
+The option survives a window reset and a session reset. The default
+preserves RIPlib's pixel coordinates, 8x16 glyphs and full-screen
+passthrough to the host terminal. Extended windows (`|b`) use pixels
+in either mode.
+
+The cell renderer sorts the two corners and clamps both to the last
+complete column and row for the selected font. The table gives the
+logical EGA units, grid limits and RIPlib's 640x400 device cells.
+
+     Font       EGA cell    Columns x rows    Device cell
+       0          8x8           80x43             8x9
+       1          7x8           91x43             7x9
+       2          8x14          80x25             8x16
+       3          7x14          91x25             7x16
+       4         16x14          40x25            16x16
+
+The driver uses the EGA cell table at RVA 0x760B8 for the origin and
+fixed device font metrics for row and column advances (0x8034). The grid
+limits come from 0xE3B1 and 0xE3EC. RIPlib uses its own 8x8 and 8x16
+CP437 bitmaps. Glyph shapes and the 640x400 device metrics are local
+approximations. A full cell grid remains an active graphics text window.
+
+With all four coordinates and flags zero, font sizes 0 through 4 hide
+the text window without replacing its definition. Repeating the saved
+coordinates and font restores the window and preserves the cursor.
+While hidden, ordinary text and controls must not reach
+the host text sink or scroll a one-pixel window at the graphics origin.
+RIPtel driver RVAs 0x209CF and 0x2C075 confirm these visibility changes.
+The driver rejects invalid flags or fonts before changing the window.
+In cell mode a new definition enables wrap for any nonzero flags
+(0x82FB). A matching definition updates wrap from bit 0 and records
+bits 1 and 2 independently (0x20BD6). RIPlib exposes effective flags in
+`tw_flags`. Visual effects for the two upper bits remain unverified.
+The legacy pixel mode always derives wrap from bit 0. See
+12-dll-provenance.md for the driver identity.
 
      Parameter    Width   Range     Description
      ---------    -----   -------   -----------
      x0,y0        2,2    coords    Top-left corner
      x1,y1        2,2    coords    Bottom-right corner
-     wrap          1     0-1       Word wrap enable
-     font_size     1     1-4       Text font size
+     flags         1     0-7       Window flags, see wrap behavior above
+     font_size     1     0-4       Text font size
 
 
 ---------------------------------------------------------------------

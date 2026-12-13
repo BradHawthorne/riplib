@@ -87,8 +87,8 @@ extern "C" {
 #define RIP_MF_TOGGLE      0x40  /* toggle state on each click */
 #define RIP_MF_HAS_LABEL   0x02  /* field has a visible label */
 #define RIP_MF_INVERT      0x01  /* invert the region while clicked (|1M clk) */
-#define RIP_MF_RESET       0x10  /* clear the mouse-field set after this one
-                                  * fires (|1M clr) */
+#define RIP_MF_RESET       0x10  /* reset the scene after dispatch (|1M clr) */
+#define RIP_MF_PLAIN       0x80  /* RIPlib marker: |1M field, not a |1U button */
 
 /* Mouse region entry. */
 typedef struct {
@@ -540,6 +540,13 @@ struct rip_state_s {
     uint8_t  tw_font_size;
     int16_t  tw_cur_x, tw_cur_y;   /* Pixel cursor within text window */
     bool     tw_active;             /* true when non-default text window set */
+    bool     tw_hidden;             /* |w zero rectangle: suppress text, including VT100 */
+    /* After rip_init_first, set tw_use_cells to interpret standard |w
+     * in RIPtel text cells. It survives |* and rip_session_reset. By
+     * default |w retains the legacy RIPlib pixel convention. */
+    bool     tw_use_cells;
+    bool     tw_cells;              /* current definition uses standard cells */
+    uint8_t  tw_flags;              /* effective standard flags, bit 0 = wrap */
 
     /* Viewport (clip region) */
     int16_t  vp_x0, vp_y0, vp_x1, vp_y1;

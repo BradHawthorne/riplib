@@ -8,6 +8,7 @@
  * Run:   ./rip2ppm input.rip output.ppm
  *        ./rip2ppm input.rip          (PPM goes to stdout)
  *        ./rip2ppm - output.ppm       (RIP from stdin)
+ *        ./rip2ppm --text-cells -     (RIPtel units for |w)
  */
 
 #include "ripscrip.h"
@@ -15,6 +16,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(_WIN32)
+#include <fcntl.h>
+#include <io.h>
+#endif
 
 #define W 640
 #define H 400
@@ -28,15 +33,27 @@ static void rgb565_to_rgb888(uint16_t v, uint8_t out[3]) {
 }
 
 int main(int argc, char *argv[]) {
-    if (argc < 2 || argc > 3) {
-        fprintf(stderr, "Usage: %s INFILE [OUTFILE]\n", argv[0]);
+    bool text_cells = argc > 1 && strcmp(argv[1], "--text-cells") == 0;
+    int first = text_cells ? 2 : 1;
+    if (argc < first + 1 || argc > first + 2) {
+        fprintf(stderr, "Usage: %s [--text-cells] INFILE [OUTFILE]\n", argv[0]);
+        fprintf(stderr, "  --text-cells  Interpret |w coordinates as RIPtel text cells\n");
         fprintf(stderr, "  INFILE  — '.rip' wire bytes, or '-' for stdin\n");
         fprintf(stderr, "  OUTFILE — '.ppm' image, or omit for stdout\n");
         return 1;
     }
 
-    FILE *in = (strcmp(argv[1], "-") == 0) ? stdin : fopen(argv[1], "rb");
-    if (!in) { perror(argv[1]); return 1; }
+    /* RIP and P6 are binary. The Windows CRT otherwise treats SUB as EOF
+     * and translates newlines on pipes and redirected standard streams. */
+#if defined(_WIN32)
+    if ((strcmp(argv[first], "-") == 0 && _setmode(_fileno(stdin), _O_BINARY) == -1) ||
+        (argc == first + 1 && _setmode(_fileno(stdout), _O_BINARY) == -1)) {
+        perror("binary standard stream");
+        return 1;
+    }
+#endif
+    FILE *in = (strcmp(argv[first], "-") == 0) ? stdin : fopen(argv[first], "rb");
+    if (!in) { perror(argv[first]); return 1; }
 
     static rip_state_t s;
     comp_context_t ctx;
@@ -46,6 +63,7 @@ int main(int argc, char *argv[]) {
     ctx.target = fb;
     draw_init(fb, W, W, H);
     rip_init_first(&s);
+    s.tw_use_cells = text_cells;
 
     int c;
     while ((c = fgetc(in)) != EOF)
@@ -53,9 +71,9 @@ int main(int argc, char *argv[]) {
     if (in != stdin) fclose(in);
 
     FILE *out;
-    if (argc == 3) {
-        out = fopen(argv[2], "wb");
-        if (!out) { perror(argv[2]); psram_arena_destroy(&s.psram_arena); return 1; }
+    if (argc == first + 2) {
+        out = fopen(argv[first + 1], "wb");
+        if (!out) { perror(argv[first + 1]); psram_arena_destroy(&s.psram_arena); return 1; }
     } else {
         out = stdout;
     }
