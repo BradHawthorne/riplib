@@ -5,7 +5,13 @@ All notable changes to RIPlib are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [3.1.0] — 2026-12-12
+
+RIPlib 3.1.0 adds a capacity-checked ICN decoder and tightens input
+and drawing bounds. Existing 3.0 APIs remain available. The wire
+identifier stays `RIPSCRIP032001`.
+
+[Changes since 3.0.0](https://github.com/BradHawthorne/riplib/compare/v3.0.0...v3.1.0) · [Input limits](docs/spec/01-wire-format.md) · [Image formats](docs/spec/09-icon-pipeline.md)
 
 ### Fixed
 
@@ -22,6 +28,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `rip_icn_parse_sized` checks the destination capacity before decoding
   an icon. The existing `rip_icn_parse` API remains available.
+
+### Upgrading from 3.0
+
+- Use `find_package(riplib 3.1 CONFIG REQUIRED)` for the new decoder.
+  Existing minimum requests for 3.0 also accept this release. Update
+  exact version pins explicitly.
+- Check streams that relied on truncation. Limits include 255 decoded
+  bytes for `|9D`, 127 bytes for mouse and button actions, 1,024 bytes
+  for expanded query replies and 128 KiB of file data per upload.
+- For custom bitmap fonts shorter than eight rows, pack each glyph
+  using its declared height. Screen clears preserve row padding.
 
 ## [3.0.0] — 2026-12-12
 

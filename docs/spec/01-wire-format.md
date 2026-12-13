@@ -12,7 +12,7 @@
                     SimVU (Brad Hawthorne)
 
                      Protocol ID:   RIPSCRIP032001
-                     Library:       RIPlib v3.0.0
+                     Library:       RIPlib v3.1.0
 
                      December 2026
              ------------------------------------------
@@ -413,7 +413,7 @@ End of a receive buffer is never a terminator. Handlers apply their
 own minimum-length rules. A stream ending inside an unterminated
 command cannot assume implicit zero padding.
 
-RIPlib implementation limits (main after 3.0.0)
+RIPlib 3.1.0 implementation limits
 
      Argument buffer     1,023 bytes including retained escape pairs
      Inline directive       31 bytes inside << and >>

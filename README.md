@@ -9,7 +9,7 @@ RIPlib is a C99 library for displaying RIPscrip bulletin board graphics. Feed it
 
 RIPlib supplies the parser, drawing primitives, CP437 bitmap text, ten BGI stroke fonts, icons, clipboards, variables and input helpers. Your application supplies the display, palette, byte transport and user interface. A Telnet client also handles negotiation, escaping and connection management.
 
-**RIPlib 3.0.0** · [Release notes](CHANGELOG.md) · [Upgrading from 2.x](docs/migrating-to-3.0.md)
+**RIPlib 3.1.0** · [Release notes](CHANGELOG.md) · [Upgrading from 2.x](docs/migrating-to-3.0.md)
 
 The [library version](include/riplib_version.h) and the RIPscrip protocol version are independent. This release continues to advertise `RIPSCRIP032001`.
 
@@ -59,16 +59,16 @@ The default build produces a static library. Install the library, headers and CM
 cmake --install build --config Release --prefix "$PWD/riplib-install"
 ```
 
-Set `CMAKE_PREFIX_PATH` to the absolute install prefix when configuring your project. The package accepts requests for the same major and minor series, such as `3.0`. In the consuming `CMakeLists.txt`, link your application target to the exported target.
+Set `CMAKE_PREFIX_PATH` to the absolute install prefix when configuring your project. RIPlib 3.1.0 satisfies both `3.0` and `3.1` minimums. Use `3.1` if your code calls `rip_icn_parse_sized`. An `EXACT` request still requires the specified version. In the consuming `CMakeLists.txt`, link your application target to the exported target.
 
 ```cmake
-find_package(riplib 3.0 CONFIG REQUIRED)
+find_package(riplib 3.1 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE riplib::riplib)
 ```
 
 For a source checkout inside your application, use `add_subdirectory(path/to/riplib)` in place of `find_package`. The same target works both ways. Set `RIPLIB_INSTALL=OFF` to omit the library's install rules when vendoring. The [consumer test](tests/consumer/CMakeLists.txt) exercises both approaches from C++ with C platform hooks.
 
-**Upgrading from 2.x?** Rebuild your application and bindings with the 3.0.0 headers and library. Review old streams that stamp icons, switch drawing ports or send mouse commands. The [migration guide](docs/migrating-to-3.0.md) includes replacement commands and a test checklist.
+**Upgrading from 2.x?** Rebuild your application and bindings with the 3.1.0 headers and library. Review old streams that stamp icons, switch drawing ports or send mouse commands. The [migration guide](docs/migrating-to-3.0.md) includes replacement commands and a test checklist.
 
 ### Minimal parser example
 
@@ -132,9 +132,9 @@ The 36 drawing ports share the master by default. With storage attached, a port 
 
 ### Input limits
 
-On `main` after 3.0.0, RIPlib discards oversized commands and uploads. A command can hold 1,023 argument bytes. The host-command callback accepts up to 255 decoded bytes and a mouse or button action can store 127 bytes. A file upload can carry 128 KiB of data. See [framing and recovery](docs/spec/01-wire-format.md) and [icon decoding](docs/spec/09-icon-pipeline.md) for details.
+RIPlib 3.1 discards oversized commands and uploads without acting on a partial command or file. A command can hold 1,023 argument bytes. The host-command callback accepts up to 255 decoded bytes and a mouse or button action can store 127 bytes. A file upload can carry 128 KiB of data. See [framing and recovery](docs/spec/01-wire-format.md) and [icon decoding](docs/spec/09-icon-pipeline.md) for details.
 
-Use `rip_icn_parse_sized` with the destination capacity in bytes when decoding icons directly. The older `rip_icn_parse` depends on the caller allocating the full measured image. The host remains responsible for the size and lifetime of its framebuffer and for authorizing file transfers, URLs and other external actions.
+Use `rip_icn_parse_sized` from [rip_icn.h](include/rip_icn.h) with the destination capacity in bytes when decoding icons directly. A short buffer leaves the pixels and output dimensions untouched. For code that also builds against 3.0, guard this call with `#if RIPLIB_VERSION_INT >= 30100` from [riplib_version.h](include/riplib_version.h). The older `rip_icn_parse` depends on the caller allocating the full measured image. The host remains responsible for the size and lifetime of its framebuffer and for authorizing file transfers, URLs and other external actions.
 
 ### Terminal interaction
 

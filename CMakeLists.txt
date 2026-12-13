@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.13)
-project(riplib VERSION 3.0.0 LANGUAGES C)
+project(riplib VERSION 3.1.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
 # Only pull in CTest (and its Experimental/Nightly/… targets + BUILD_TESTING)
@@ -136,7 +136,7 @@ endif()
 # ── Install rules + find_package() support ──────────────────────────
 # Downstream consumers can either vendor the source tree (sync-style)
 # OR install it system-wide and use:
-#     find_package(riplib 3.0 CONFIG REQUIRED)
+#     find_package(riplib 3.1 CONFIG REQUIRED)
 #     target_link_libraries(my_app PRIVATE riplib::riplib)
 #
 # Turn off with -DRIPLIB_INSTALL=OFF when embedding RIPlib as a CMake
@@ -179,7 +179,9 @@ if(RIPLIB_INSTALL)
     write_basic_package_version_file(
         ${CMAKE_CURRENT_BINARY_DIR}/riplibConfigVersion.cmake
         VERSION       ${PROJECT_VERSION}
-        COMPATIBILITY SameMinorVersion
+        # Keep earlier minimum requests (e.g. 3.0) working across compatible
+        # 3.x releases. CMake still enforces EXACT and rejects newer requests.
+        COMPATIBILITY SameMajorVersion
     )
     install(FILES
         ${CMAKE_CURRENT_BINARY_DIR}/riplibConfig.cmake
