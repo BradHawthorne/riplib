@@ -101,6 +101,11 @@ add_test(NAME fuzz_seeded_tests COMMAND test_fuzz_seeded 20000)
 # Exercise the audit instrument without requiring the unvendored driver.
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
+    add_executable(terminal_replies terminal_replies.c)
+    target_link_libraries(terminal_replies PRIVATE riplib)
+    add_test(NAME terminal_reply_tests
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/../scripts/riptel-loopback.py"
+                --library "$<TARGET_FILE:terminal_replies>")
     add_test(NAME dll_conformance_tests
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/test_dll_conformance.py")
 else()

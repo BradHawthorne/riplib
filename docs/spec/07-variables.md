@@ -30,8 +30,11 @@ closing parenthesis stays literal. RIPtel returned $SENV(POP$ and
 $WORLD($ exactly, including the delimiters. Text following a variable
 within the query is response data, even when it looks like a comment.
 RIPlib does not write environment snapshots for $SENV(PUSH)$.
-RIPtel can instead echo a token literally, as observed for $TWX0$,
-$TWW$ and $PORTW$. These names have no built-in expansion here.
+When unresolved, the following names retain their original spelling
+and delimiters as measured in the client. They are literal replies.
+
+     $TWW$  $TWH$  $TWX0$  $TWX1$  $TWY0$  $TWY1$  $TWHOME$
+     $PORTW$  $PORTH$  $PORTX0$  $PORTX1$  $PORTY0$  $PORTY1$
 
 
 ---------------------------------------------------------------------
@@ -193,8 +196,18 @@ $RAND$
 7.5  BUILT-IN VARIABLES — Sound Tokens
 ---------------------------------------------------------------------
 
-These variables produce no visible text output. Instead, they
-trigger sound events on the host platform.
+These variables produce no visible text output. An optional
+rip_set_service_handler callback receives RIP_SERVICE_TONE with
+the uppercase name and its length. The entries below describe the
+default TX behavior when the host has installed no handler.
+
+The same callback can receive RIP_SERVICE_PROMPT for an input
+request. Read the supplied byte count. The text is borrowed and may
+lack a NUL terminator. Respond after the parser returns by feeding
+rip_query_response_byte_state and a terminating zero. To dismiss
+without saving or sending a partial answer, call rip_cancel_prompt.
+The callback remains registered across sessions. Passing NULL to
+rip_set_service_handler restores the legacy byte markers.
 
 $BEEP$
      Action:   Send BEL (0x07) via TX queue.
@@ -219,9 +232,8 @@ $MUSIC$
      Expands to: "" (empty string)
 
      On the original DLL, these called a host callback function
-     for sound playback.  In RIPlib, the sound token bytes are
-     pushed through the TX FIFO; the host application is
-     responsible for any actual audio synthesis or playback.
+     for sound playback. The host application supplies synthesis
+     or playback when embedding RIPlib.
 
 
 ---------------------------------------------------------------------
@@ -274,6 +286,27 @@ $TWERASEEOL$
 $COFF$, $CON$
      Change the logical text cursor visibility reported by $CURSOR$.
      RIPlib does not draw a hardware cursor. Both expand to "".
+
+$ATW$
+     Re-enable a hidden window without moving its cursor. A prior
+     $COFF$ remains in effect. A protected slot refuses the change.
+
+$ETW$
+     Clear a visible standard cell window and home the cursor.
+     A hidden window retains its previous position.
+
+$MTW$
+     Maximize a visible standard cell window and home the cursor.
+     The stock RIPtel status-line layout reports 42, 42, 24, 24
+     and 39 rows for fonts 0 to 4. RIPlib caps the last at 25 rows
+     to fit its framebuffer. Hidden and protected slots stay intact.
+
+$CLS$
+     Clear the framebuffer to the graphics background without
+     resetting the viewport, text cursor or drawing state.
+
+$NULL$
+     Expand to an empty string.
 
 $DTW$
      Deactivate the text window, retaining its definition and
@@ -410,6 +443,11 @@ a linear search of the variable table.
      $MKILL$         session    v3.1      Clear mouse regions
      $RLCOPY$        session    RIPlib    Set COPY write mode
      $COFF$ / $CON$  session    RIPtel    Disable or enable cursor
+     $ATW$           session    RIPtel    Reactivate text window
+     $ETW$           session    RIPtel    Erase visible cell window
+     $MTW$           session    RIPtel    Maximize visible cell window
+     $CLS$           session    RIPtel    Clear without resetting
+     $NULL$          text       RIPtel    Empty string
      $DTW$           session    RIPtel    Deactivate text window
      $TWIN$          text       RIPtel    Window visible (YES/NO)
      $CURSOR$        text       RIPtel    Cursor visible (YES/NO)

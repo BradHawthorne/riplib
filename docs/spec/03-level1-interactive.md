@@ -44,8 +44,8 @@ and the handler (RVA 0x00CEF8) loads those arguments separately.
 RIPscrip 1.54 reserves the five digits after clk and clr. The RIPtel
 3.x DLL reads the first two as an optional hotkey. Send five zeroes
 for 1.54 compatibility. RIPtel and RIPlib reject an empty host
-command or a hotkey above 255. RIPlib exposes the hotkey to the
-embedding application. It leaves keyboard handling to that application.
+command or a hotkey above 255. RIPlib exposes the hotkey and provides
+an optional selection API for the embedding application.
 For example, !|1M000A0A1E0U102G000GO| stores X (2G, decimal 88)
 and a mouse click sends GO. See §12 D-15.
 
@@ -95,10 +95,50 @@ button's third segment to the command processor at 0x4AB3E. The tests
 in scripts/dll-mouse-field-fixtures.py stop at that boundary. They
 do not establish what bytes reach the network.
 
-RIPlib exposes the plain field's hotkey as metadata, retains the low
-inversion bit of clk, and leaves key matching to the application.
-Its button flags have local meanings that conflict with those two
-RIPtel keyboard aliases.
+RIPlib keyboard selection
+
+The host opts in by calling rip_field_key_state(s, key, reverse_tab)
+for a local key after handling its own shortcuts. The result contains
+a kind and an index into s->mouse_regions. Read the entry before a
+parser or input event can change the table.
+
+     RIP_FIELD_KEY_PASS       Process the key normally (index -1).
+     RIP_FIELD_KEY_FOCUS      Highlight the indicated field locally.
+     RIP_FIELD_KEY_ACTIVATE   Inspect text and text_len for that field.
+
+ACTIVATE identifies the entry containing the raw field command or
+third button segment, which may be empty. Respect text_len because
+the bytes need no terminating NUL. For example, GO^M still includes
+the caret and M. The host decides how to interpret them. Selection
+does not transmit, invoke callbacks, draw, fire pointer queries, or
+perform click actions. A zero input byte passes through. Valid keys
+use the driver's lookup above. The keyboard aliases are stored in
+key_aliases separately from the local button flags.
+
+RIPscrip 2.A4 §§5.8.8–9 and §§5.8.16–17 document independent
+$HKEYOFF$ / $HKEYON$ and $TABOFF$ / $TABON$ controls. Both start
+enabled for a new RIPlib session. $TABOFF$ clears s->field_focus
+and passes Tab through even with a wildcard. $HKEYOFF$ leaves Tab
+and focused Return usable. These operations produce no text.
+
+RIPlib cycles live fields in registration order, wrapping in both
+directions. Offer Tab (9) with reverse_tab true for Shift+Tab.
+Return (13) prefers a focused field over hotkeys. These ordering
+and priority choices are local policy. A removed or retired field
+loses focus. Surviving fields keep focus through |1k compaction.
+|* clears focus while retaining session policies. A disconnect via
+rip_session_reset restores their defaults.
+
+Optional Tab order experiment
+
+Leave s->field_order_enabled false for normal RIPscrip and send 000
+in the final three reserved digits of |1M. Only after independent
+agreement with the sender may a host enable this flag before parsing
+fields. Positive three-digit priorities then sort lowest first.
+Registration order breaks ties and orders the trailing group of
+000 fields and |1U buttons. Reverse Tab traverses the same sequence
+backward. This experiment adds no handshake and claims no RIPtel
+support. No stream command enables it. rip_session_reset disables it.
 
 RIPlib button behavior (|1U):
      1. If MF_TOGGLE: XOR-invert region visually, toggle active
@@ -204,7 +244,8 @@ handling.
      res         1       0         Reserved
      text        var     ASCII     icon<>label<>host_command
 
-Slot 107 records XY, XY, XY, XY, mega2, mega1, mega1. In RIPlib,
+Slot 107 records XY, XY, XY, XY, mega2, mega1, mega1. RIPlib rejects
+a hotkey above 255 before drawing to avoid an accidental wildcard.
 MF_SEND_CHAR can substitute the button hotkey for its click payload.
 MF_SEND_CHAR, MF_RADIO and MF_TOGGLE apply only to RIPlib buttons.
 See §3.2 for the shared RIPtel 3.x keyboard path and the different
@@ -279,6 +320,20 @@ Pastes the clipboard buffer to screen position (x,y).
 
 
 ---------------------------------------------------------------------
+3.6.1  Optional RIPlib clipboard slots
+
+For ordinary streams use selector 0 for both capture and paste.
+When the host and sender agree beforehand, the host may set
+s->clipboard_slots_enabled = true. The trailing digit then selects
+the same slot on |1C and |1P. Slot 0 is the normal clipboard. Slots
+1 through 4 are independent of the normal clipboard and of |3J.
+Larger selectors are refused in this mode. Empty slots draw nothing.
+Additional captures grow on demand in the session arena, retaining
+the old image on allocation failure. |* clears images and keeps the
+backing storage. rip_session_reset reclaims it and disables the mode.
+
+---------------------------------------------------------------------
+
 3.7  RIP_BEGIN_TEXT — Begin Text Block Region
 ---------------------------------------------------------------------
 
@@ -305,7 +360,19 @@ and 31 for columns 0 through 3 of that article.
 
 RIPlib requires the ten-character prefix at the default coordinate
 width and exposes both indices as text_block.column and
-text_block.article. Drawing still follows the block rectangle.
+text_block.article. Both |1T and |1e order the corners, define a
+column and select its article (RIPtel 0xA5A5, 0xA7F5, 0x3BE44).
+There are 36 column slots shared by all articles. Redefining a
+slot replaces its rectangle and owner. A definition restarts its
+article at the lowest matching column number. Lines advance to
+the next matching slot in ascending order (0x3BA81) when a full
+16-pixel row no longer fits. Unrelated slots are skipped. No line
+is drawn after the last matching slot fills.
+
+RIPlib allocates one column table from the session arena on the
+first valid definition. If allocation fails the definition is
+ignored. |* clears definitions and reuses the allocation. Session
+reset releases it with the rest of the arena.
 
 
 ---------------------------------------------------------------------
@@ -325,9 +392,22 @@ Advances the Y cursor by one line height (16px for bitmap font).
      justify     1       0-1       0=left, 1=request justification
      text        var     ASCII     Text to render
 
-RIPtel tests the selector at 0x3C033. RIPlib left-aligns both 0 and
-1 in the bitmap renderer. Full justification is unimplemented. A
-value above 1 neither draws text nor advances the cursor.
+RIPtel tests the selector at 0x3C033. Both modes accept pre-wrapped
+input. RIPlib trims trailing whitespace, uses its 8 by 16 bitmap
+font and clips to the intersection of the column and the viewport.
+Selector 1 distributes the difference between inclusive column
+width and text width across groups of spaces. RIPtel uses cumulative
+8.8 fixed-point offsets (0x3B668 and 0x3B9B5). A leading space or
+fewer than two words leaves the line left-aligned.
+
+RIPtel and RIPlib's default profile reject selectors above 1
+without expanding the line or advancing the cursor. After agreement
+with the sender, an RIPlib host can set text_alignment_enabled to
+true on this session. This enables experimental selector 2 (center)
+and 3 (right). An overwide line starts at the left edge. |* preserves
+the opt-in and rip_session_reset disables it. The library does not
+advertise or negotiate this feature. Use positioned text on legacy
+clients.
 
 
 ---------------------------------------------------------------------
@@ -462,8 +542,11 @@ argument and reports "Invalid article number" for indices above 35.
 The record requires six characters, including four reserved digits.
 NEWS.RIP selects article 1 before defining its columns with |1T (§3.7).
 
-RIPlib records a valid index in selected_article and emits nothing.
-Audio requests use |1w (§3.21). See §14.5.
+RIPlib records a valid index in selected_article and resumes that
+article's current column and line. A selection with no available
+column disables region text until a usable selection or definition.
+No selection sends a reply. Audio requests use |1w (§3.21).
+RIPlib does not buffer whole documents or replay overflow pages.
 
 
 ---------------------------------------------------------------------
@@ -475,8 +558,9 @@ Audio requests use |1w (§3.21). See §14.5.
      Arguments:    mode:2 res:2 filename
      Format:       !|1Z<mode><res><filename>|
 
-Requests MIDI playback.  Forwarded to the host audio subsystem
-via the TX FIFO; RIPlib itself does not synthesize MIDI.
+Requests MIDI playback. A registered service handler receives
+RIP_SERVICE_MIDI. Without one, the legacy TX FIFO carries the
+sound marker. The host supplies playback.
 
 
 ---------------------------------------------------------------------
@@ -638,9 +722,11 @@ entry event at a reused slot. See §7 for lookup and host boundaries.
      Format:       !|1w<mode><res><filename>|
      Example:      !|1w0000CHIME.WAV|
 
-Requests playback of an audio file. RIPlib has no built-in audio path;
-consumers receive the filename via the TX FIFO, prefixed with the
-CMD_PLAY_SOUND marker, and dispatch it to their own sound subsystem.
+Requests playback of an audio file. A registered service handler
+receives RIP_SERVICE_AUDIO and a borrowed byte span up to 64 bytes.
+Without a handler, the TX FIFO carries CMD_PLAY_SOUND and a
+NUL-terminated name. The host is responsible for playback and for
+checking any filename before use.
 
      Parameter   Width   Range     Description
      ---------   -----   -------   -----------
@@ -692,8 +778,26 @@ The 24-character default prefix occurs in DRAGON.RIP. Slot 93
 checks column 0..35, article 1..35 and flags 0..3 at DLL RVAs
 0xA660 through 0xA687. Mask 2 enables search highlighting. Only
 then does 0xA6FD require a highlight color no greater than 255.
-RIPlib retains the text region and column/article selectors.
-The search list parser and highlighting are unimplemented.
+With mask 2, supply one to eight whitespace-separated search terms.
+RIPtel 0xA71D..0xA8D6 retains the first eight terms and rejects
+a retained term over 16 bytes. An empty list is invalid. RIPlib
+keeps the previous definition on rejection and maps highlight
+colors through the same low four palette bits as bitmap text.
+Mask 1 is accepted without implementing article paging.
+
+Matching uses a complete drawing run, ignoring ASCII case. A
+left-aligned line is a single run. With justification the first
+word is a run and each later run includes the preceding spaces.
+For example, the search terms red and z highlight Red in the
+justified line "Red x z". The final run " z" contains a leading
+space, so it does not match z. This behavior was checked at the
+driver drawing callback (0x3AD73, 0x3B471). Reproduce the synthetic
+8 by 16 measurements, column walk and search-list checks with
+
+     python scripts/dll-article-fixtures.py <path-to-Ripscrip.dll>
+
+This fixture uses pefile and Unicorn. It checks the driver's run
+positions and color decisions, not the original font rasterizer.
 
 =====================================================================
 ==                    END OF SEGMENT 3                              ==

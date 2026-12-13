@@ -32,12 +32,36 @@ static void rgb565_to_rgb888(uint16_t v, uint8_t out[3]) {
     out[2] = (uint8_t)((v << 3) & 0xF8);  /* B: 5 bits low */
 }
 
+/* Only this host opens the explicitly supplied font file. */
+static uint8_t *load_maf(rip_state_t *s, const char *path) {
+    FILE *f = fopen(path, "rb");
+    if (!f) return NULL;
+    long n = fseek(f, 0, SEEK_END) == 0 ? ftell(f) : -1;
+    uint8_t *data = NULL;
+    if (n > 0 && n <= 4194304 && fseek(f, 0, SEEK_SET) == 0) {
+        data = (uint8_t *)malloc((size_t)n);
+        if (data && (fread(data, 1, (size_t)n, f) != (size_t)n ||
+                     !rip_set_maf(s, data, (size_t)n, 640, 480))) {
+            free(data);
+            data = NULL;
+        }
+    }
+    fclose(f);
+    return data;
+}
+
 int main(int argc, char *argv[]) {
     bool text_cells = argc > 1 && strcmp(argv[1], "--text-cells") == 0;
     int first = text_cells ? 2 : 1;
+    const char *maf_path = NULL;
+    if (first < argc && strcmp(argv[first], "--maf") == 0) {
+        text_cells = true;
+        if (++first < argc) maf_path = argv[first++];
+    }
     if (argc < first + 1 || argc > first + 2) {
-        fprintf(stderr, "Usage: %s [--text-cells] INFILE [OUTFILE]\n", argv[0]);
+        fprintf(stderr, "Usage: %s [--text-cells] [--maf FILE] INFILE [OUTFILE]\n", argv[0]);
         fprintf(stderr, "  --text-cells  Interpret |w coordinates as RIPtel text cells\n");
+        fprintf(stderr, "  --maf FILE    Use a local MicroANSI 640x480 bank (implies --text-cells)\n");
         fprintf(stderr, "  INFILE  — '.rip' wire bytes, or '-' for stdin\n");
         fprintf(stderr, "  OUTFILE — '.ppm' image, or omit for stdout\n");
         return 1;
@@ -64,12 +88,23 @@ int main(int argc, char *argv[]) {
     draw_init(fb, W, W, H);
     rip_init_first(&s);
     s.tw_use_cells = text_cells;
+    uint8_t *maf = maf_path ? load_maf(&s, maf_path) : NULL;
+    if (maf_path && !maf) {
+        fprintf(stderr, "Cannot read a 640x480 MicroANSI bank from %s\n", maf_path);
+        if (in != stdin) fclose(in);
+        psram_arena_destroy(&s.psram_arena);
+        return 1;
+    }
 
     int c;
     while ((c = fgetc(in)) != EOF)
         rip_process(&s, &ctx, (uint8_t)c);
     if (in != stdin) fclose(in);
 
+    if (maf) {
+        rip_set_maf(&s, NULL, 0, 0, 0);
+        free(maf);
+    }
     FILE *out;
     if (argc == first + 2) {
         out = fopen(argv[first + 1], "wb");

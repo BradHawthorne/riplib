@@ -135,7 +135,6 @@ bool rip_query_prompt_begin(rip_state_t *s,
     for (int k = 0; k < copy; k++)
         prompt_buf[plen++] = vname[k];
     prompt_buf[plen++] = '\0';
-    riplib_host_tx(prompt_buf, plen);
 
     copy = vlen < (int)sizeof(s->query_var_name) - 1
          ? vlen
@@ -145,6 +144,10 @@ bool rip_query_prompt_begin(rip_state_t *s,
     memset(s->query_response, 0, sizeof(s->query_response));
     s->query_response_len = 0;
     s->query_pending = true;
+    if (s->service_handler)
+        s->service_handler(s->service_user, RIP_SERVICE_PROMPT, s->query_var_name, copy);
+    else
+        riplib_host_tx(prompt_buf, plen);
     return true;
 }
 
@@ -372,29 +375,12 @@ int rip_expand_variables(rip_state_t *s,
          *             + NUL so the host can dispatch to its sound subsystem.
          * All sound variables expand to the empty string in the text stream. */
         } else if (vlen == 4 && memcmp(vname, "BEEP", 4) == 0) {
-            /* $BEEP$ — BEL character; host bridge handles audible beep */
-            riplib_host_tx("\x07", 1);
-            val[0] = '\0';
+            rip_sound_event(s, RIP_SERVICE_TONE, "BEEP", 4);
             vval_len = 0;
-        } else if (vlen == 4 && memcmp(vname, "BLIP", 4) == 0) {
-            /* $BLIP$ — short click tone; send CMD_PLAY_SOUND token to host */
-            riplib_host_tx("\x3D" "BLIP\0", 6);  /* marker + "BLIP" + NUL */
-            val[0] = '\0';
-            vval_len = 0;
-        } else if (vlen == 5 && memcmp(vname, "ALARM", 5) == 0) {
-            /* $ALARM$ — alarm tone sequence */
-            riplib_host_tx("\x3D" "ALARM\0", 7);
-            val[0] = '\0';
-            vval_len = 0;
-        } else if (vlen == 6 && memcmp(vname, "PHASER", 6) == 0) {
-            /* $PHASER$ — phaser sweep tone */
-            riplib_host_tx("\x3D" "PHASER\0", 8);
-            val[0] = '\0';
-            vval_len = 0;
-        } else if (vlen == 5 && memcmp(vname, "MUSIC", 5) == 0) {
-            /* $MUSIC$ — background music cue */
-            riplib_host_tx("\x3D" "MUSIC\0", 7);
-            val[0] = '\0';
+        } else if ((vlen == 4 && !memcmp(vname, "BLIP", 4)) ||
+                   (vlen == 5 && (!memcmp(vname, "ALARM", 5) || !memcmp(vname, "MUSIC", 5))) ||
+                   (vlen == 6 && !memcmp(vname, "PHASER", 6))) {
+            rip_sound_event(s, RIP_SERVICE_TONE, vname, vlen);
             vval_len = 0;
 
         /* $RAND$ — pseudo-random number.
@@ -503,12 +489,29 @@ int rip_expand_variables(rip_state_t *s,
             vval_len = snprintf(val, sizeof(val), "1");
             if (vval_len < 0) vval_len = 0;
 
+        /* The two input policies are independent. Turning Tab off
+         * also dismisses any highlight (RIPscrip 2.A4 §5.8.16). */
+        } else if (vlen == 7 && memcmp(vname, "HKEYOFF", 7) == 0) {
+            s->field_hotkeys_enabled = false;
+            vval_len = 0;
+        } else if (vlen == 6 && memcmp(vname, "HKEYON", 6) == 0) {
+            s->field_hotkeys_enabled = true;
+            vval_len = 0;
+        } else if (vlen == 6 && memcmp(vname, "TABOFF", 6) == 0) {
+            s->field_tab_enabled = false;
+            s->field_focus = -1;
+            vval_len = 0;
+        } else if (vlen == 5 && memcmp(vname, "TABON", 5) == 0) {
+            s->field_tab_enabled = true;
+            vval_len = 0;
+
         /* $MKILL$ — kill/clear all mouse fields via text variable.
          * DLL ripTextVarEngine: calling $MKILL$ is equivalent to !|1K|.
          * RIPlib:zero the mouse region table immediately. */
         } else if (vlen == 5 && memcmp(vname, "MKILL", 5) == 0) {
             s->num_mouse_regions = 0;
             s->query_hover_field = -1;
+            s->field_focus = -1;
             val[0] = '\0';
             vval_len = 0;
 
@@ -551,6 +554,20 @@ int rip_expand_variables(rip_state_t *s,
                    (vlen == 3 && memcmp(vname, "CON", 3) == 0)) {
             /* Cursor visibility is logical state, not a hardware overlay. */
             s->tw_cursor_off = vlen == 4;
+            vval_len = 0;
+        } else if (vlen == 3 && memcmp(vname, "ATW", 3) == 0) {
+            rip_tw_activate(s);
+            vval_len = 0;
+        } else if (vlen == 3 && memcmp(vname, "MTW", 3) == 0) {
+            rip_tw_maximize(s);
+            vval_len = 0;
+        } else if (vlen == 3 && memcmp(vname, "ETW", 3) == 0) {
+            rip_tw_erase_window(s);
+            vval_len = 0;
+        } else if (vlen == 3 && memcmp(vname, "CLS", 3) == 0) {
+            rip_clear_graphics(s);
+            vval_len = 0;
+        } else if (vlen == 4 && memcmp(vname, "NULL", 4) == 0) {
             vval_len = 0;
         } else if (vlen == 10 && memcmp(vname, "TWERASEEOL", 10) == 0) {
             rip_tw_erase_eol(s);

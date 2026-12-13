@@ -93,6 +93,14 @@ python scripts/corpus-scan.py C:\RIPtel
 python scripts/corpus-scan.py --all-streams C:\RIPtel
 ~~~
 
-## Possible extensions, no wire assignments
+## Optional host extensions
 
-Prefer Tab navigation over existing fields with a separate hotkey switch. This requires no new wire values. A later negotiated profile could test an explicit focus order in the final three digits of `|1M`, preserving 000 for legacy order. A center or right alignment experiment could use `|1t` selectors 2 and 3 only with opt-in clients. RIPtel rejects these values, so use positioned text on older clients. Multiple clipboard slots would require negotiated semantics on **both** capture and paste. Legacy clients should redraw or reuse the single slot. The alternate 80×30 grid is still unreachable from the confirmed command paths. Do not infer a display mode from the grid or repurpose the counted third argument of header selector 9.
+The library offers three independent experiments. No RIPtel command advertises or enables them. Both peers must agree on the semantics outside RIPscrip before a host enables the corresponding session flag. All start off. A scene reset clears content and preserves these choices. A session reset returns to the defaults.
+
+| Host setting | Behavior when enabled | Legacy fallback |
+| --- | --- | --- |
+| `field_order_enabled` | The last three digits of `\|1M` give positive Tab priorities. Equal priorities follow registration order. 000 and ordinary buttons follow them. | Keep 000. The host can still use Tab in registration order. |
+| `text_alignment_enabled` | `\|1t` selectors 2 and 3 place bitmap lines at the center and right of the column. | Use positioned text. RIPtel rejects those two selectors. |
+| `clipboard_slots_enabled` | The trailing digit on both `\|1C` and `\|1P` selects 0–4. Slot 0 remains the ordinary clipboard. | Use 0 on both commands and redraw or recapture as needed. |
+
+The separate `rip_field_key_state` API returns a decision for host input. It never sends a command on its own. Native accelerator order outside the tested driver paths remains desktop policy. The alternate 80×30 grid remains unreachable from confirmed commands. The third argument of header selector 9 retains its original meaning.

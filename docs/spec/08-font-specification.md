@@ -342,6 +342,35 @@ Stroke text uses bgi_font_string_width() and the selected font's
 scaled top metric, with strokes drawn relative to their baseline.
 
 
+---------------------------------------------------------------------
+8.11  OPTIONAL MICROANSI CELL FONTS
+---------------------------------------------------------------------
+
+For standard |w windows set tw_use_cells after rip_init_first.
+rip_set_maf(s, bytes, length, 640, 480) selects all five faces of a
+local RIPscrip.maf bank by its exact screen key. The host owns the
+immutable bytes until replacement or rip_set_maf(s, NULL, 0, 0, 0).
+A session reset keeps the host font selection. Invalid input or a
+missing key leaves the previous bank intact. The default uses the
+bundled CP437 fonts. This selection does not change |T, |@ or BGI.
+
+The installed MicroANSI v2.0 file carries a little-endian count at
+40 and directory offset at 42. A 60-byte entry begins with width,
+height and five 32-bit face offsets. Each face has a 50-byte header
+with 16-bit width, height, glyph count and bytes per glyph at 0, 2,
+34 and 36. Characters 1 through 255 occupy successive MSB-first rows.
+Seven-pixel rows have an unused low bit that can be nonzero. The
+640 by 480 bank has 11- and 19-row glyphs. RIPlib resamples these to
+9 and 16 rows for its existing 640 by 400 grid. The file does not
+contain a native 640 by 400 entry.
+
+     rip2ppm --maf RIPscrip.maf input.rip image.ppm
+     python scripts/check-maf.py <rip2ppm> <RIPscrip.maf>
+
+The second command independently checks 220 printable and extended
+bytes per face. It compares the rendered PPM with the source masks
+after scaling. It does not establish the output of Windows GDI.
+
 =====================================================================
 ==                    END OF SEGMENT 8                              ==
 ==           Font Specification                                     ==

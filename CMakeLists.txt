@@ -74,6 +74,7 @@ add_library(riplib STATIC
     src/rip_icn.c
     src/rip_preproc.c
     src/rip_variables.c
+    src/rip_maf.c
     src/rip_clipboard.c
     src/riplib_version.c
     icons/rip_icons_data.c

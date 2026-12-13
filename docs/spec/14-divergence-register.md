@@ -275,7 +275,10 @@ than giving them a test that asserts its own fixture.
           RIPlib retains the validated key in rip_mouse_region_t.hotkey.
           A plain click sends the decoded host text without appending
           CR. Storing the key does not enable button-style SEND_CHAR
-          or implement keyboard dispatch. For portable 1.54 content,
+          or transmit on keypress. Host applications can ask
+          rip_field_key_state for a selection. The final three
+          digits acquire a Tab priority only by prior agreement
+          with both peers (§3.2). For portable 1.54 content,
           leave all five digits zero. See §3.2 for click and reset
           behavior and §14.2.2 for the independent clk/clr split.
           The parser tests in tests/test_ripscrip.c exercise a nonzero
@@ -289,8 +292,17 @@ than giving them a test that asserts its own fixture.
           text_block.column and text_block.article. Parser tests check
           both values and reject 36 in either position. See §3.7.
 
+     '|1t'  -- RIPtel accepts 0 and 1. The opt-in RIPlib values
+          2 and 3 provide centered and right-aligned bitmap text.
+          For standard selector 1, leading spaces on a later run
+          participate in the search comparison (§3.7 and §3.23).
+
+     '|1P'  -- RIPtel checks a final selector of 0 through 4.
+          RIPlib gives that value a slot meaning only when both
+          endpoints agree to the |1C and |1P experiment (§3.6.1).
+
      '|1w'  -- Slot 109 records mode:1 res:3 followed by the filename.
-          RIPlib forwards the name through the TX FIFO and represents
+          RIPlib uses the optional audio callback or TX FIFO and represents
           $OFF$ with an empty name. The tests exercise playback and
           stop. These outputs establish the four-character prefix,
           but RIPlib does not act on mode separately. No shipped

@@ -320,6 +320,62 @@ display commands, SOH/STX frames and conditional expansion from
 consuming raw terminal text. A session reset re-enables RIP and
 clears partial probes. See ../riptel-help/PARITY.md.
 
+1.7.1  STANDALONE ANSI IN A STANDARD TEXT WINDOW
+
+Set tw_use_cells after rip_init_first and define a standard |w
+window (§2.34). In the absence of an ANSI callback, the cell
+renderer handles the following subset. Installing a handler
+delegates CSI sequences and replies to the host. Legacy pixel
+windows and extended |b windows retain their existing behavior.
+
+     Sequence                     Effect
+     ESC[row;colH or f            One-based position within the window
+     ESC[nA, B, C, D              Up, down, right or left by n cells
+     ESC[s and ESC[u              Save and restore the cursor
+     ESC 7 and ESC 8              Same saved position, including wrap
+     ESC[nJ or K                  Erase display or line within |w
+     ESC[nS or T                  Scroll the grid up or down by n rows
+     ESC[5n                       Reply ESC[0n
+     ESC[6n                       Reply ESC[row;colR, hidden ESC[0;0R
+     ESC[...m                     Set the text attributes below
+
+In cell mode a CR ending a RIP command also consumes one optional LF,
+even across reads. A second LF belongs to ordinary text. CR or LF
+alone also end the command. Outside RIP commands, ordinary CRLF still
+returns to the first column and advances one row.
+
+RIPtel 3.1 loopback probes in a 10 by 4 grid showed that omitted
+coordinates and zero coordinates select the first row or column.
+Relative motion uses a default of one, but explicit zero leaves the
+cursor in place. TAB goes to the next eight-column stop or the last
+column. Writing the final character leaves a pending wrap. At that
+point ESC[6n can report column 11. The next character wraps if the
+window allows it. RIPlib clamps movement before narrowing to cell
+coordinates, including large downward moves.
+
+For J and K, mode 0 erases from the cursor through the end, mode 1
+erases from the start through the cursor, and mode 2 erases all.
+Only 2J also homes the cursor. LF at the bottom scrolls one row.
+RIPlib applies S and T to the whole grid without moving the cursor.
+RIPtel position reports establish cursor behavior. The exact pixel
+effects of scrolling and text colors remain local approximations.
+
+Until an explicit supported SGR, glyphs use the RIP pen with a
+transparent background. ANSI erasure uses the graphics background.
+SGR enables opaque text, defaulting to light gray on black. The
+renderer supports reset (0), intensity (1/22), reverse (7/27),
+conceal (8/28), foreground (30–37 or 90–97, default 39) and
+background (40–47 or 100–107, default 49). ANSI colors map to
+the active EGA palette. ANSI erasure and exposed rows use the
+effective text background. RIP |e and |> keep using |k.
+
+The parser accepts up to 16 decimal parameters of at most 32767.
+Private, overflowing and extended-color sequences have no effect
+on the standalone renderer. A new grid or a session reset clears
+attributes and the saved position. Hiding and restoring the same
+window preserves both. Use a host terminal for other ANSI features,
+including scroll margins and full color.
+
 ---------------------------------------------------------------------
 
 1.8  COMMAND TRIGGER RULES

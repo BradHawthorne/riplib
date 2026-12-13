@@ -50,6 +50,30 @@ bool rip_clipboard_store_pixels(rip_state_t *s,
     return true;
 }
 
+/* Grow geometrically to bound cumulative arena use across recaptures.
+ * Screen reset invalidates the image but can reuse the allocation. */
+void rip_capture_extra_clipboard(rip_state_t *s, unsigned index, int16_t x,
+                                 int16_t y, int16_t width, int16_t height) {
+    if (!s || index >= 4 || width <= 0 || height <= 0) return;
+    uint32_t bytes = (uint32_t)width * (uint32_t)height;
+    if (bytes > RIP_CLIPBOARD_MAX) return;
+    rip_clipboard_t *clip = &s->extra_clipboards[index];
+    if (bytes > s->extra_clipboard_capacity[index]) {
+        uint32_t capacity = 64;
+        while (capacity < bytes) capacity *= 2;
+        if (capacity > RIP_CLIPBOARD_MAX) capacity = RIP_CLIPBOARD_MAX;
+        uint8_t *data = (uint8_t *)psram_arena_alloc(&s->psram_arena, capacity);
+        if (!data) return;
+        clip->data = data;
+        s->extra_clipboard_capacity[index] = capacity;
+    }
+    memset(clip->data, 0, bytes);
+    draw_save_region(x, y, width, height, clip->data);
+    clip->width = width;
+    clip->height = height;
+    clip->valid = true;
+}
+
 bool rip_clipboard_capture(rip_state_t *s,
                                   int16_t x, int16_t y,
                                   int16_t width, int16_t height) {

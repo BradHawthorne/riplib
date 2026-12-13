@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include "rip_icons.h"
@@ -94,7 +95,7 @@ extern "C" {
 typedef struct {
     int16_t x0, y0, x1, y1;       /* Bounding rectangle (pixel coords) */
     uint8_t flags;                  /* MF_ACTIVE | MF_SEND_CHAR | MF_RADIO | MF_TOGGLE */
-    uint8_t hotkey;                 /* ASCII hotkey (0=none) */
+    uint8_t hotkey;                 /* stored byte, 0=none, 255=wildcard */
     uint8_t line_style;             /* Line style when drawn */
     uint8_t line_thick;             /* Line thickness */
     uint8_t highlight_color;        /* Highlight/hover color index */
@@ -104,6 +105,8 @@ typedef struct {
     char    icon_path[64];          /* Icon file path (truncated from spec's 97 bytes) */
     bool    active;                 /* true when MF_ACTIVE is set and region is registered */
     bool    hover;                  /* true when cursor is currently inside region */
+    uint8_t key_aliases;            /* wire clk/flags masks 2=Enter, 4=Esc */
+    uint32_t tab_order;             /* local experiment, zero = registration order */
 } rip_mouse_region_t;
 
 /* Button style (set by 1U, used by 1B button instances). */
@@ -173,6 +176,29 @@ void rip_set_host_command_handler(rip_state_t *s, rip_host_command_handler_t han
  * comp_passthrough_vt100 (a no-op in the standalone build). */
 typedef void (*rip_ansi_handler_t)(void *user, uint8_t byte);
 void rip_set_ansi_handler(rip_state_t *s, rip_ansi_handler_t handler, void *user);
+
+/* Borrow a RIPterm MicroANSI font bank for standard |w cells. The caller
+ * keeps the immutable data live until detached (NULL,0) or replaced.
+ * Select an exact screen key, e.g. 640,480. Failure leaves the old bank
+ * intact. This never opens a file or changes the output dimensions. */
+typedef struct {
+    const uint8_t *glyphs;
+    uint8_t width, height;
+} rip_maf_face_t;
+bool rip_set_maf(rip_state_t *s, const uint8_t *data, size_t size,
+                 uint16_t screen_width, uint16_t screen_height);
+
+/* Optional host-only events, delivered synchronously instead of putting
+ * private markers into riplib_host_tx. Payloads are borrowed, untrusted
+ * bytes. Do not feed them to a shell or reenter the parser. For prompts
+ * answer later via rip_query_response_byte_state or cancel explicitly. */
+typedef enum {
+    RIP_SERVICE_AUDIO, RIP_SERVICE_MIDI, RIP_SERVICE_TONE, RIP_SERVICE_PROMPT
+} rip_service_kind_t;
+typedef void (*rip_service_handler_t)(void *user, rip_service_kind_t kind,
+                                      const char *text, int len);
+void rip_set_service_handler(rip_state_t *s, rip_service_handler_t handler, void *user);
+bool rip_cancel_prompt(rip_state_t *s);
 
 /* |9ESC requests a host-owned file transfer. No transfer, file access or
  * protocol bytes are initiated by RIPlib. The callback receives untrusted
@@ -484,8 +510,11 @@ struct rip_state_s {
     /* Opt-in handler; NULL (the default) means the URL is stored only. */
     rip_url_handler_t url_handler;
     char host_command[256];
+    rip_service_handler_t service_handler;
+    void *service_user;
     rip_host_command_handler_t host_command_handler;
     void *host_command_user;
+    rip_maf_face_t maf[5];         /* optional borrowed cell fonts */
     rip_ansi_handler_t ansi_handler;
     void *ansi_user;
     /* |9U announcement metadata; the inspected driver validates type but
@@ -498,9 +527,8 @@ struct rip_state_s {
      * recorded for an embedder that wants to honour it.  0 = never set. */
     uint32_t baud_emulation;
     /* '|1A' RIP_SelectArticle — index 0..35 into the driver's 36-entry
-     * article table.  Selecting an article is a session concept rather than
-     * a rendering one, so RIPlib records the choice and emits nothing; an
-     * embedder that presents documents can act on it.  0 = never set.
+     * article table. |1T and |1e also select the article they define.
+     * Zero is legal for |1T and |1A.
      *
      * This command was implemented as RIP_PLAY_AUDIO until 2026-08-14 and
      * pushed a sound request for text it read as a filename.  The handler
@@ -575,22 +603,36 @@ struct rip_state_s {
 
     /* Level 1 state */
     rip_button_style_t button_style;   /* Current button style (set by 1B) */
+    /* Out-of-band opt-in. |1C and |1P use the same trailing selector
+     * for four extra slots, independent of the |3J icon cache. */
+    bool clipboard_slots_enabled;
+    rip_clipboard_t extra_clipboards[4];
+    uint32_t extra_clipboard_capacity[4];
     rip_clipboard_t    clipboard;      /* Image clipboard (GET/PUT_IMAGE) */
     rip_icon_t         icon_slots[RIP_ICON_SLOT_MAX];  /* SAVE_ICON slot table */
     bool               icon_slot_valid[RIP_ICON_SLOT_MAX];
     rip_text_block_t   text_block;     /* Active text block (1T/1t/1E) */
+    struct rip_article_table *articles; /* Session arena, allocated on first definition */
+    bool text_alignment_enabled;       /* Host opt-in: |1t2 center and |1t3 right */
     rip_icon_state_t   icon_state;     /* Session-scoped runtime icon cache + request queue */
     ripscrip2_state_t  rip2_state;     /* Per-session RIPscrip 2.0 / v3.x state */
 
     /* Previous byte received in PASSTHROUGH state — needed for the
      * '!' line-boundary check (see §1.8). */
+    bool     rip_line_cr;           /* optional LF after a RIP command CR */
     uint8_t  last_char;
 
     /* RIPscrip 1.54 detection and terminal mode controls. */
     uint8_t  esc_detect;           /* Pending ESC/CSI prefix, per session */
     bool     rip_disabled;         /* ESC[1! until ESC[2! or session reset */
-    uint8_t  tw_csi_state;         /* Standalone cell cursor CSI parameters */
-    uint16_t tw_csi_param[2];
+    uint8_t  tw_csi_state;         /* Parameter index, UINT8_MAX if rejected */
+    uint16_t tw_csi_param[16];     /* UINT16_MAX denotes an omitted value */
+    struct {
+        bool styled, bold, inverse, conceal;
+        uint8_t fg, bg;            /* EGA indices independent of |c and |k */
+        bool saved;
+        int16_t x, y;              /* Keep delayed wrap on cursor restore */
+    } tw_ansi;
     /* NOT IMPLEMENTED.  Intended to accept a UTF-8 transcoded introducer,
      * where '|' has become U+00A6 (0xC2 0xA6).  Nothing in the FSM ever
      * sets or reads this, so a stream using the broken bar is not
@@ -659,8 +701,8 @@ struct rip_state_s {
 
     /* $QUERY$ round-trip state (CB_INPUT_TEXT equivalent).
      * When the parser encounters a RIP_QUERY command requiring user
-     * text input it sets query_pending, pushes a CMD_QUERY_PROMPT
-     * stream via the TX FIFO, and pauses variable expansion.  The
+     * text input it sets query_pending and notifies the service handler
+     * or pushes CMD_QUERY_PROMPT via the legacy TX FIFO. The
      * host sends back the typed response via rip_query_response_byte()
      * one byte per call; on the NUL terminator the response is stored
      * in the target user variable and query_pending is cleared.
@@ -781,6 +823,15 @@ struct rip_state_s {
     rip_block_transfer_t block_transfer;
     rip_transfer_handler_t transfer_handler;
     void *transfer_user;
+
+    /* Local keyboard selection is opt-in through rip_field_key_state().
+     * These are the two independent per-session RIPscrip policies. */
+    int16_t field_focus;            /* mouse_regions index or -1 */
+    bool field_hotkeys_enabled;     /* $HKEYON$ / $HKEYOFF$ */
+    bool field_tab_enabled;         /* $TABON$ / $TABOFF$ */
+    /* Host-only experiment. Enable before parsing |1M after agreement
+     * with the sender. Cleared on disconnect, never enabled by a stream. */
+    bool field_order_enabled;
 };
 
 #define RIP_STATE_STACK_MAX 8
@@ -822,6 +873,24 @@ void rip_process(rip_state_t *s, void *ctx, uint8_t ch);
 bool rip_trigger_query(rip_state_t *s, uint8_t mode, uint8_t slot);
 
 void rip_mouse_event_state(rip_state_t *s, int16_t x, int16_t y, bool clicked);
+
+typedef enum {
+    RIP_FIELD_KEY_PASS,       /* host handles the key normally */
+    RIP_FIELD_KEY_FOCUS,      /* draw focus on the indexed field */
+    RIP_FIELD_KEY_ACTIVATE    /* review the indexed field's raw host command */
+} rip_field_key_kind_t;
+
+typedef struct {
+    rip_field_key_kind_t kind;
+    int16_t index;            /* -1 on PASS, otherwise index into mouse_regions */
+} rip_field_key_result_t;
+
+/* Offer a local key after handling any host shortcuts. Tab cycles live
+ * fields (reverse_tab for Shift+Tab). Return activates a focused field.
+ * The host owns highlighting and command processing. Inspect text/text_len
+ * before any table mutation. This function draws and transmits nothing. */
+rip_field_key_result_t rip_field_key_state(rip_state_t *s, uint8_t key, bool reverse_tab);
+
 void rip_file_upload_begin_state(rip_state_t *s, uint8_t name_len);
 void rip_file_upload_byte_state(rip_state_t *s, uint8_t data_byte);
 void rip_file_upload_end_state(rip_state_t *s);

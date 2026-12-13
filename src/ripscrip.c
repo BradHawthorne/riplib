@@ -1115,6 +1115,9 @@ void rip_init_first(rip_state_t *s) {
     s->active_port = 0;
     s->defined_text_windows=1;
     s->query_hover_field=-1;
+    s->field_focus = -1;
+    s->field_hotkeys_enabled = true;
+    s->field_tab_enabled = true;
 
 }
 
@@ -1173,7 +1176,10 @@ void rip_session_reset(rip_state_t *s) {
     memset(s->mouse_regions, 0, sizeof(s->mouse_regions));
     s->num_mouse_regions = 0;
 
-    /* Clear text block state. */
+    /* Column storage belonged to the previous session's arena. */
+    s->articles = NULL;
+    s->selected_article = 0;
+    s->text_alignment_enabled = false;
     s->text_block.active = false;
 
     /* Clear query/prompt metadata — an unanswered $QUERY$ from the
@@ -1187,8 +1193,15 @@ void rip_session_reset(rip_state_t *s) {
     memset(s->text_query,0,sizeof(s->text_query));
     s->defined_text_windows=1;
     s->query_hover_field=-1;
+    s->field_focus = -1;
+    s->field_hotkeys_enabled = true;
+    s->field_tab_enabled = true;
+    s->field_order_enabled = false;
 
     /* Clear clipboard — pixel data was in the arena, now invalid. */
+    s->clipboard_slots_enabled = false;
+    memset(s->extra_clipboards, 0, sizeof(s->extra_clipboards));
+    memset(s->extra_clipboard_capacity, 0, sizeof(s->extra_clipboard_capacity));
     s->clipboard.data  = NULL;
     s->clipboard.valid = false;
     s->clipboard.width = 0;
@@ -1246,11 +1259,13 @@ void rip_session_reset(rip_state_t *s) {
     s->cmd_len = 0;
     s->cmd_char = '\0';
     clear_levels(s);
+    s->rip_line_cr = false;
     s->last_char = 0;
     s->esc_detect = 0;
     s->rip_disabled = false;
     s->tw_csi_state = 0;
-    s->tw_csi_param[0] = s->tw_csi_param[1] = 0;
+    s->tw_csi_param[0] = UINT16_MAX;
+    memset(&s->tw_ansi, 0, sizeof(s->tw_ansi));
     s->utf8_pipe_pending = false;
     s->draw_x = 0;
     s->draw_y = 0;
@@ -1664,23 +1679,68 @@ static int16_t tw_card_bottom(const rip_state_t *s) {
 
 /* |g coordinates are zero-based within the window. RIPtel clamps
  * oversized positions to the last complete cell on each axis. */
-static void tw_move_cursor(rip_state_t *s, comp_context_t *c, int16_t col, int16_t row) {
+static void tw_move_cursor(rip_state_t *s, comp_context_t *c, int col, int row) {
     if (s->tw_hidden) return;
     if (!s->tw_active || !s->tw_cells) {
-        comp_set_cursor(c, col, row);
+        comp_set_cursor(c, (int16_t)col, (int16_t)row);
         return;
     }
     int width = tw_width[s->tw_font_size];
     int cols = (s->tw_x1 - s->tw_x0 + 1) / width;
     int rows = (s->tw_y1 - s->tw_y0 + 1) / tw_ega_height(s->tw_font_size);
-    if (col >= cols) col = (int16_t)(cols - 1);
-    if (row >= rows) row = (int16_t)(rows - 1);
+    if (col < 0) col = 0;
+    if (row < 0) row = 0;
+    if (col >= cols) col = cols - 1;
+    if (row >= rows) row = rows - 1;
     s->tw_cur_x = (int16_t)(s->tw_x0 + col * width);
     s->tw_cur_y = (int16_t)(scale_y(s->tw_y0) + row * tw_card_height(s));
 }
 
-/* RIP_ERASE_WINDOW and RIP_ERASE_EOL use the graphics background
- * independently of the graphics viewport, write mode and fill pattern. */
+static bool tw_standalone(const rip_state_t *s) {
+    return s->tw_use_cells && !s->ansi_handler && !s->rip_disabled &&
+           s->tw_cells && s->tw_active && !s->tw_hidden;
+}
+
+static uint8_t tw_ansi_color(const rip_state_t *s, bool ink) {
+    if (!s->tw_ansi.styled)
+        return s->palette[(ink ? s->draw_color : s->back_color) & 15];
+    if (s->tw_ansi.conceal) ink = false;
+    uint8_t fg = s->tw_ansi.fg | (s->tw_ansi.bold ? 8 : 0);
+    return s->palette[ink != s->tw_ansi.inverse ? fg : s->tw_ansi.bg];
+}
+
+/* Text fills use the text window's clip regardless of the graphics
+ * viewport. Inclusive bounds also handle an empty last-column suffix. */
+static void tw_fill(rip_state_t *s, int left, int top, int right, int bottom, uint8_t bg) {
+    if (left > right || top > bottom) return;
+    draw_clip_state_t clip;
+    draw_save_clip(&clip);
+    draw_set_clip(s->tw_x0, scale_y(s->tw_y0), s->tw_x1, tw_card_bottom(s));
+    draw_set_write_mode(DRAW_MODE_COPY);
+    draw_set_fill_style(0, bg);
+    draw_set_color(bg);
+    draw_rect(left, top, right - left + 1, bottom - top + 1, true);
+    apply_session_draw_state(s);
+    draw_restore_clip(&clip);
+}
+
+/* ED/EL cover inclusive cells. ED 2 also homes in RIPtel. */
+static void tw_clear(rip_state_t *s, bool display, unsigned mode, uint8_t bg) {
+    const int top = scale_y(s->tw_y0), bottom = tw_card_bottom(s);
+    const int y = s->tw_cur_y, last = y + tw_card_height(s) - 1;
+    const int x = s->tw_cur_x;
+    if (mode == 0) {
+        tw_fill(s, x, y, s->tw_x1, last, bg);
+        if (display) tw_fill(s, s->tw_x0, last+1, s->tw_x1, bottom, bg);
+    } else if (mode == 1) {
+        if (display) tw_fill(s, s->tw_x0, top, s->tw_x1, y-1, bg);
+        tw_fill(s, s->tw_x0, y, x + tw_width[s->tw_font_size] - 1, last, bg);
+    } else if (mode == 2) {
+        if (display) tw_move_cursor(s, NULL, 0, 0);
+        tw_fill(s, s->tw_x0, display ? top : y, s->tw_x1, display ? bottom : last, bg);
+    }
+}
+
 static void tw_erase(rip_state_t *s, comp_context_t *c, bool whole) {
     if (s->tw_hidden) return;
     if (!s->tw_active || !s->tw_cells) {
@@ -1688,29 +1748,88 @@ static void tw_erase(rip_state_t *s, comp_context_t *c, bool whole) {
         else comp_clear_line(c, 0);
         return;
     }
-    if (whole) tw_move_cursor(s, c, 0, 0);
-    if (s->tw_cur_x > s->tw_x1) return; /* wrap deferred past last column */
-    int16_t bottom = whole ? tw_card_bottom(s)
-                           : (int16_t)(s->tw_cur_y + tw_card_height(s) - 1);
-    uint8_t bg = s->palette[s->back_color & 0x0F];
-    draw_clip_state_t clip;
-    draw_save_clip(&clip);
-    draw_set_clip(s->tw_x0, scale_y(s->tw_y0), s->tw_x1, tw_card_bottom(s));
+    tw_clear(s, whole, whole ? 2 : 0, s->palette[s->back_color & 15]);
+}
+
+static void tw_scroll(rip_state_t *s, unsigned lines, bool down) {
+    int top = scale_y(s->tw_y0), bottom = tw_card_bottom(s);
+    int height = bottom - top + 1, step = tw_card_height(s);
+    int shift = lines > (unsigned)(height / step) ? height : (int)lines * step;
+    if (!shift) return;
+    if (shift < height)
+        draw_copy_rect(s->tw_x0, down ? top : top + shift,
+                       s->tw_x0, down ? top + shift : top,
+                       s->tw_x1 - s->tw_x0 + 1, height - shift);
+    tw_fill(s, s->tw_x0, down ? top : bottom - shift + 1, s->tw_x1,
+            down ? top + shift - 1 : bottom, tw_ansi_color(s, false));
+}
+
+void rip_tw_activate(rip_state_t *s) {
+    if (!s->tw_hidden || s->rip2_state.cur_text_window_slot >= 64 || RIP_TEXTWIN_PROTECTED(s)) return;
+    s->tw_hidden = false;
+    s->tw_active = s->tw_cells || s->etw_cell_w || s->tw_x0 != 0 || s->tw_y0 != 0 ||
+                   s->tw_x1 != 639 || s->tw_y1 != 349;
+}
+
+void rip_tw_maximize(rip_state_t *s) {
+    /* The default RIPtel profile leaves room for a status line. MTW differs
+     * from issuing a full |w. The 16-wide font reports 39 rows natively,
+     * more than fit on this 400-line target, so cap at 25 complete rows. */
+    static const uint8_t rows[] = {42, 42, 24, 24, 25};
+    if (s->tw_hidden || !s->tw_use_cells || s->etw_cell_w ||
+        s->rip2_state.cur_text_window_slot >= 64 || RIP_TEXTWIN_PROTECTED(s) || s->tw_font_size >= 5) return;
+    unsigned f = s->tw_font_size;
+    s->tw_x0 = s->tw_y0 = s->tw_cur_x = s->tw_cur_y = 0;
+    s->tw_ansi.saved = false;
+    s->tw_x1 = (int16_t)((640 / tw_width[f]) * tw_width[f] - 1);
+    s->tw_y1 = (int16_t)(rows[f] * tw_ega_height(f) - 1);
+    s->tw_cells = s->tw_active = true;
+}
+
+void rip_tw_erase_window(rip_state_t *s) {
+    if (s->tw_cells && s->tw_active) tw_erase(s, NULL, true);
+}
+
+void rip_clear_graphics(rip_state_t *s) {
+    draw_clip_state_t saved;
+    uint8_t bg = s->palette[s->back_color & 15];
+    draw_save_clip(&saved);
+    draw_set_clip(0, 0, 639, 399);
     draw_set_write_mode(DRAW_MODE_COPY);
     draw_set_fill_style(0, bg);
     draw_set_color(bg);
-    draw_rect(s->tw_cur_x, s->tw_cur_y, (int16_t)(s->tw_x1 - s->tw_cur_x + 1),
-              (int16_t)(bottom - s->tw_cur_y + 1), true);
+    draw_rect(0, 0, 640, 400, true);
     apply_session_draw_state(s);
-    draw_restore_clip(&clip);
+    draw_restore_clip(&saved);
 }
 
 void rip_tw_erase_eol(rip_state_t *s) {
     if (s->tw_cells && s->tw_active) tw_erase(s, NULL, false);
 }
 
-static void tw_draw_glyph(rip_state_t *s, uint8_t ch, int16_t w, int16_t h) {
-    uint8_t color = s->palette[s->draw_color & 0x0F];
+static void tw_draw_glyph(rip_state_t *s, uint8_t ch, int16_t w, int16_t h, uint8_t color) {
+    /* MAF records start at character 1. Row padding is not necessarily
+     * zero (notably in the seven-pixel faces). Never render it. */
+    if (s->tw_cells && s->tw_font_size < 5 && s->maf[s->tw_font_size].glyphs) {
+        const rip_maf_face_t *face = &s->maf[s->tw_font_size];
+        if (!ch) return;
+        unsigned stride = (face->width + 7u) / 8u;
+        const uint8_t *glyph = face->glyphs + (ch - 1u) * stride * face->height;
+        uint8_t pen = draw_get_color();
+        draw_set_write_mode(DRAW_MODE_COPY);
+        draw_set_color(color);
+        for (int y = 0; y < h; y++) {
+            const uint8_t *row = glyph + (y * face->height / h) * stride;
+            for (int x = 0; x < w; x++) {
+                unsigned bit = (unsigned)(x * face->width / w);
+                if (row[bit / 8] & (0x80u >> (bit % 8)))
+                    draw_pixel((int16_t)(s->tw_cur_x + x), (int16_t)(s->tw_cur_y + y));
+            }
+        }
+        draw_set_color(pen);
+        draw_set_write_mode(s->write_mode);
+        return;
+    }
     if (w == 8 && h == 16) {
         draw_text(s->tw_cur_x, s->tw_cur_y, (const char *)&ch, 1,
                   cp437_8x16, 16, color, 0xFF);
@@ -1747,6 +1866,11 @@ static void rip_tw_putchar(rip_state_t *s, uint8_t ch) {
         s->tw_cur_y += char_h;
         /* Scroll if past bottom of text window */
         if (s->tw_cur_y + char_h - 1 > tw_y1_s) {
+            if (tw_standalone(s)) {
+                tw_scroll(s, 1, false);
+                s->tw_cur_y = (int16_t)(tw_y1_s - char_h + 1);
+                return;
+            }
             int16_t tw_y0_s = scale_y(s->tw_y0);
             int16_t tw_w = (int16_t)(tw_x1_s - s->tw_x0 + 1);
             int16_t tw_h = (int16_t)(tw_y1_s - tw_y0_s + 1);
@@ -1774,6 +1898,12 @@ static void rip_tw_putchar(rip_state_t *s, uint8_t ch) {
     }
     if (ch == '\t') {
         int spaces = 8 - ((s->tw_cur_x - s->tw_x0) / char_w % 8);
+        if (tw_standalone(s)) {
+            int col = (s->tw_cur_x - s->tw_x0) / char_w;
+            int row = (s->tw_cur_y - scale_y(s->tw_y0)) / char_h;
+            tw_move_cursor(s, NULL, col + spaces, row);
+            return;
+        }
         for (int i = 0; i < spaces; i++)
             rip_tw_putchar(s, ' ');
         return;
@@ -1788,7 +1918,20 @@ static void rip_tw_putchar(rip_state_t *s, uint8_t ch) {
         rip_tw_putchar(s, '\n');
     }
     if (s->tw_cur_y + char_h - 1 > tw_y1_s) return;
-    tw_draw_glyph(s, ch, char_w, char_h);
+    if (tw_standalone(s)) {
+        draw_clip_state_t clip;
+        /* Index 255 is both a possible background and draw_text's
+         * transparency marker. Paint the background separately. */
+        if (s->tw_ansi.styled)
+            tw_fill(s, s->tw_cur_x, s->tw_cur_y, s->tw_cur_x + char_w - 1,
+                    s->tw_cur_y + char_h - 1, tw_ansi_color(s, false));
+        draw_save_clip(&clip);
+        draw_set_clip(s->tw_x0, scale_y(s->tw_y0), s->tw_x1, tw_y1_s);
+        tw_draw_glyph(s, ch, char_w, char_h, tw_ansi_color(s, true));
+        draw_restore_clip(&clip);
+    } else {
+        tw_draw_glyph(s, ch, char_w, char_h, s->palette[s->draw_color & 15]);
+    }
     s->tw_cur_x += char_w;
 }
 
@@ -1823,12 +1966,72 @@ static void send_plain_mouse_text(const rip_mouse_region_t *r) {
     if (n) riplib_host_tx(out, n);
 }
 
+static bool field_live(const rip_mouse_region_t *r) {
+    /* A toggle's active bit records its checked state. Other inactive
+     * fields have been retired and must be skipped by both input paths. */
+    return (r->flags & RIP_MF_ACTIVE) && ((r->flags & RIP_MF_TOGGLE) || r->active);
+}
+
+/* Positive priorities precede the unordered group. Registration breaks
+ * ties. Reversing both operands reverses the complete traversal. */
+static bool field_before(const rip_state_t *s, int i, int j, bool reverse) {
+    int a = reverse ? j : i, b = reverse ? i : j;
+    if (s->field_order_enabled) {
+        uint32_t x = s->mouse_regions[a].tab_order;
+        uint32_t y = s->mouse_regions[b].tab_order;
+        if (x != y) return x && (!y || x < y);
+    }
+    return a < b;
+}
+
+rip_field_key_result_t rip_field_key_state(rip_state_t *s, uint8_t key, bool reverse_tab) {
+    const rip_field_key_result_t pass = {RIP_FIELD_KEY_PASS, -1};
+    if (!s || !key) return pass;
+
+    int count = s->num_mouse_regions;
+    int focus = s->field_focus;
+    if (focus >= 0 && (focus >= count || !field_live(&s->mouse_regions[focus])))
+        s->field_focus = focus = -1;
+
+    /* Tab order is host policy. Reserve Tab even when navigation is
+     * disabled so an editor can receive it despite a wildcard field. */
+    if (key == '\t') {
+        if (!s->field_tab_enabled) return pass;
+        int first = -1, next = -1;
+        for (int i = 0; i < count; ++i) {
+            if (!field_live(&s->mouse_regions[i])) continue;
+            if (first < 0 || field_before(s, i, first, reverse_tab)) first = i;
+            if (focus >= 0 && field_before(s, focus, i, reverse_tab) &&
+                (next < 0 || field_before(s, i, next, reverse_tab))) next = i;
+        }
+        if (first < 0) return pass;
+        s->field_focus = (int16_t)(next < 0 ? first : next);
+        return (rip_field_key_result_t){RIP_FIELD_KEY_FOCUS, s->field_focus};
+    }
+    if (key == '\r' && s->field_tab_enabled && focus >= 0)
+        return (rip_field_key_result_t){RIP_FIELD_KEY_ACTIVATE, (int16_t)focus};
+
+    /* RIPtel 0x556F: fold the incoming letter only. Search both field
+     * kinds together, including aliases and wildcards, newest first. */
+    if (!s->field_hotkeys_enabled) return pass;
+    if (key >= 'a' && key <= 'z') key = (uint8_t)(key - 'a' + 'A');
+    for (int i = count - 1; i >= 0; --i) {
+        const rip_mouse_region_t *r = &s->mouse_regions[i];
+        if (!field_live(r)) continue;
+        if (r->hotkey == key || r->hotkey == 255 ||
+            (key == '\r' && (r->key_aliases & 2)) ||
+            (key == 0x1B && (r->key_aliases & 4)))
+            return (rip_field_key_result_t){RIP_FIELD_KEY_ACTIVATE, (int16_t)i};
+    }
+    return pass;
+}
+
 void rip_mouse_event_state(rip_state_t *s, int16_t x, int16_t y, bool clicked) {
     if (!s) return;
     int hovered=-1;
     for (int i=(int)s->num_mouse_regions-1;i>=0;--i) {
         rip_mouse_region_t *r=&s->mouse_regions[i];
-        if ((r->flags & RIP_MF_ACTIVE) && ((r->flags & RIP_MF_TOGGLE) || r->active) && x>=r->x0 && x<=r->x1 && y>=r->y0 && y<=r->y1) {
+        if (field_live(r) && x>=r->x0 && x<=r->x1 && y>=r->y0 && y<=r->y1) {
             hovered=i; break;
         }
     }
@@ -1860,14 +2063,7 @@ void rip_mouse_event_state(rip_state_t *s, int16_t x, int16_t y, bool clicked) {
     for (int i = (int)s->num_mouse_regions - 1; i >= 0; i--) {
         rip_mouse_region_t *r = &s->mouse_regions[i];
 
-        /* RIPlib uses MF_ACTIVE for both plain fields and buttons. */
-        if (!(r->flags & RIP_MF_ACTIVE)) continue;
-        /* L10: TOGGLE regions remain hit-testable regardless of
-         * r->active because that field tracks the toggled "checked"
-         * state, not the live/dead state.  For non-TOGGLE regions,
-         * r->active=false means the region was retired (e.g., by a
-         * one-shot click) and should not respond. */
-        if (!(r->flags & RIP_MF_TOGGLE) && !r->active) continue;
+        if (!field_live(r)) continue;
 
         if (x >= r->x0 && x <= r->x1 && y >= r->y0 && y <= r->y1) {
 
@@ -1882,8 +2078,11 @@ void rip_mouse_event_state(rip_state_t *s, int16_t x, int16_t y, bool clicked) {
              * before activating this one.  DLL: ripCmd_MouseRegion flags&2 → MF_RADIO */
             if (r->flags & RIP_MF_RADIO) {
                 for (int j = 0; j < s->num_mouse_regions; j++) {
-                    if (j != i)
+                    if (j != i) {
                         s->mouse_regions[j].active = false;
+                        if (j == s->field_focus && !field_live(&s->mouse_regions[j]))
+                            s->field_focus = -1;
+                    }
                 }
             }
 
@@ -1921,6 +2120,7 @@ void rip_mouse_event_state(rip_state_t *s, int16_t x, int16_t y, bool clicked) {
 
             /* Deactivate region after click (one-shot button behavior) */
             r->active = false;
+            if (s->field_focus == i) s->field_focus = -1;
             return; /* first match wins */
         }
     }
@@ -2361,6 +2561,19 @@ static void rip_end_filled_border(rip_state_t *s, uint8_t saved_mode) {
     draw_set_write_mode(saved_mode);
 }
 
+/* The driver has 36 column slots shared across articles, not 36 per
+ * article. Keep search storage out of the fixed embedded session size. */
+typedef struct {
+    rip_text_block_t block;
+    uint8_t flags, highlight, count;
+    char words[8][17];
+} rip_article_column_t;
+
+struct rip_article_table {
+    rip_article_column_t columns[36];
+    uint8_t next[36];
+};
+
 void rip_reset_windows_state(rip_state_t *s, comp_context_t *c) {
     if (!s)
         return;
@@ -2376,6 +2589,7 @@ void rip_reset_windows_state(rip_state_t *s, comp_context_t *c) {
     s->tw_cur_x = 0; s->tw_cur_y = 0;
     s->tw_cells = false;
     s->tw_flags = 0;
+    memset(&s->tw_ansi, 0, sizeof(s->tw_ansi));
     s->tw_active = false;
     s->tw_hidden = false;
     set_session_viewport(s, 0, 0, 639, 399);
@@ -2410,7 +2624,9 @@ void rip_reset_windows_state(rip_state_t *s, comp_context_t *c) {
 
     s->num_mouse_regions = 0;
     s->query_hover_field = -1;
+    s->field_focus = -1;
     memset(&s->button_style, 0, sizeof(s->button_style));
+    for (unsigned i = 0; i < 4; ++i) s->extra_clipboards[i].valid = false;
     s->clipboard.valid = false;
     s->clipboard.width = 0;
     s->clipboard.height = 0;
@@ -2420,6 +2636,8 @@ void rip_reset_windows_state(rip_state_t *s, comp_context_t *c) {
     s->icon_style_align = 0;
     s->icon_style_scale = 0;
     s->text_block.active = false;
+    s->selected_article = 0;
+    if (s->articles) memset(s->articles, 0, sizeof(*s->articles));
 
     s->rip_has_drawn = false;
     s->cursor_repositioned = false;
@@ -2793,6 +3011,26 @@ static int rip_normalise_widths(const rip_state_t *s, char *buf, int len,
     return oi;
 }
 
+/* These documented names were echoed in original spelling by RIPtel
+ * 3.1, even in queries. Do not echo arbitrary unknown commands: some
+ * belong to the desktop client and normally return nothing. */
+static bool rip_query_echo_name(const char *name, int len) {
+    static const char *const names[] = {
+        "TWW", "TWH", "TWX0", "TWX1", "TWY0", "TWY1", "TWHOME",
+        "PORTW", "PORTH", "PORTX0", "PORTY0", "PORTX1", "PORTY1"
+    };
+    if (len < 3 || len > 6) return false;
+    char upper[7];
+    for (int i = 0; i < len; ++i) {
+        char c = name[i];
+        upper[i] = c >= 'a' && c <= 'z' ? (char)(c - 'a' + 'A') : c;
+    }
+    upper[len] = 0;
+    for (unsigned i = 0; i < sizeof(names)/sizeof(*names); i++)
+        if (strcmp(upper, names[i]) == 0) return true;
+    return false;
+}
+
 static int rip_query_expand(rip_state_t *s,const char *text,int len,char *out,int cap) {
     int n=0, depth=0;
     bool active[17]={true}, branch[16]={false};
@@ -2834,7 +3072,7 @@ static int rip_query_expand(rip_state_t *s,const char *text,int len,char *out,in
                 bool literal = got == width && memcmp(value, text+i, (size_t)width) == 0;
                 bool unfinished = memchr(text+i+1, '(', (size_t)width-2) != NULL &&
                                   text[end-1] != ')';
-                if (!literal || unfinished) {
+                if (!literal || unfinished || rip_query_echo_name(text+i+1, width-2)) {
                     if(got>cap-n) got=cap-n;
                     memcpy(out+n,value,(size_t)got); n+=got;
                 }
@@ -3067,6 +3305,138 @@ static void rip_execute_service(rip_state_t *s) {
     }
 }
 
+/* |1T and |1e both define a column and select its owning article.
+ * RIPtel 0xA742..0xA8D6: a ninth term ends parsing, a 17th byte in
+ * one of the retained terms rejects the entire definition. */
+static bool article_space(char c) {
+    return c == ' ' || (c >= '\t' && c <= '\r');
+}
+
+static bool article_search_words(rip_state_t *s, rip_article_column_t *col,
+                                 const char *p, int len) {
+    char raw[sizeof(s->cmd_buf)], text[sizeof(s->cmd_buf)];
+    int n = unescape_text(p, len, raw, sizeof(raw));
+    n = rip_expand_variables(s, raw, n, text, sizeof(text));
+    int i = 0;
+    while (i < n && col->count < 8) {
+        while (i < n && article_space(text[i])) ++i;
+        int start = i;
+        while (i < n && !article_space(text[i])) ++i;
+        if (i - start > 16) return false;
+        if (i > start)
+            memcpy(col->words[col->count++], text + start, (size_t)(i - start));
+    }
+    return col->count != 0;
+}
+
+static void article_define(rip_state_t *s, const char *p, int len, bool extended) {
+    if (len < (extended ? 24 : 10)) return;
+    unsigned column = mega_digit(p[8]), article = mega_digit(p[9]);
+    if (column >= 36 || article >= 36 || (extended && article == 0)) return;
+    rip_article_column_t col = {0};
+    if (extended) {
+        unsigned flags = (unsigned)mega4(p + 10);
+        if (flags > 3) return;
+        col.flags = (uint8_t)flags;
+        if (flags & 2u) {
+            unsigned color = (unsigned)mega2(p + 14);
+            if (color > 255 || !article_search_words(s, &col, p + 24, len - 24)) return;
+            col.highlight = (uint8_t)color;
+        }
+    }
+    int16_t x0 = mega2(p), y0 = mega2(p + 2), x1 = mega2(p + 4), y1 = mega2(p + 6);
+    if (x0 > x1) { int16_t t = x0; x0 = x1; x1 = t; }
+    if (y0 > y1) { int16_t t = y0; y0 = y1; y1 = t; }
+    col.block = (rip_text_block_t){x0, scale_y(y0), x1, scale_y1(y1),
+                                   scale_y(y0), true, (uint8_t)column, (uint8_t)article};
+    if (!s->articles) {
+        s->articles = psram_arena_alloc(&s->psram_arena, sizeof(*s->articles));
+        if (!s->articles) return;
+        memset(s->articles, 0, sizeof(*s->articles));
+    }
+    s->articles->columns[column] = col;
+    s->articles->next[article] = 0;
+    for (unsigned i = 0; i < 36; ++i) {
+        rip_text_block_t *b = &s->articles->columns[i].block;
+        if (b->article == article) b->cur_y = b->y0;
+    }
+    s->selected_article = (uint8_t)article;
+    s->text_block = col.block;
+}
+
+/* 0x3BA81 searches ascending slots for the next matching article.
+ * Each entry retains its cursor across |1A switches. */
+static rip_article_column_t *article_next(rip_state_t *s) {
+    unsigned article = s->selected_article;
+    if (!s->articles || article >= 36) return NULL;
+    uint8_t *next = &s->articles->next[article];
+    for (; *next < 36; ++*next) {
+        rip_article_column_t *col = &s->articles->columns[*next];
+        if (col->block.active && col->block.article == article &&
+            col->block.cur_y + 15 <= col->block.y1) return col;
+    }
+    return NULL;
+}
+
+static char article_fold(char c) {
+    return c >= 'A' && c <= 'Z' ? (char)(c + ('a' - 'A')) : c;
+}
+
+static void article_run(rip_state_t *s, const rip_article_column_t *col,
+                        int x, const char *text, int n) {
+    uint8_t color = s->draw_color;
+    /* 0x3AD73 compares the complete draw run, including leading spaces. */
+    for (int k = 0; k < col->count && n <= 16; ++k) {
+        int i = 0;
+        while (i < n && article_fold(text[i]) == article_fold(col->words[k][i])) ++i;
+        if (i == n && !col->words[k][n]) { color = col->highlight; break; }
+    }
+    draw_text((int16_t)x, col->block.cur_y, text, n, cp437_8x16, 16,
+              s->palette[color & 15], 0xFF);
+}
+
+static void article_render(rip_state_t *s, int justify, const char *text, int n) {
+    if (!s->text_block.active) return;
+    rip_article_column_t *col = article_next(s);
+    if (!col) return;
+    rip_text_block_t *b = &col->block;
+    while (n && article_space(text[n - 1])) --n;
+    int spare = b->x1 - b->x0 + 1 - n * 8;
+    int gaps = 0;
+    if (justify == 1 && n && text[0] != ' ') {
+        for (int i = 1; i < n; ++i)
+            if (text[i] == ' ' && text[i - 1] != ' ') ++gaps;
+    }
+    draw_clip_state_t clip;
+    draw_save_clip(&clip);
+    int16_t left = b->x0 > clip.x0 ? b->x0 : clip.x0;
+    int16_t right = b->x1 < clip.x1 ? b->x1 : clip.x1;
+    if (left <= right && clip.y0 <= clip.y1) {
+        draw_set_clip(left, clip.y0, right, clip.y1);
+        if (gaps) {
+            /* 0x3B668 and 0x3B9B5 use cumulative 8.8 adjustments.
+             * Original spaces stay attached to the following run. */
+            int step = spare * 256 / gaps;
+            int start = 0, gap = 0;
+            for (int i = 1; i <= n; ++i) {
+                if (i != n && (text[i] != ' ' || text[i - 1] == ' ')) continue;
+                int adjust = gap * step;
+                int shift = adjust >= 0 ? adjust / 256 : -((-adjust + 255) / 256);
+                article_run(s, col, b->x0 + start * 8 + shift, text + start, i - start);
+                start = i;
+                ++gap;
+            }
+        } else {
+            int offset = spare > 0 && justify == 2 ? spare / 2 :
+                         spare > 0 && justify == 3 ? spare : 0;
+            article_run(s, col, b->x0 + offset, text, n);
+        }
+        draw_restore_clip(&clip);
+    }
+    b->cur_y += 16;
+    s->text_block = *b;
+}
+
 static void execute_rip_command(rip_state_t *s, void *ctx) {
     comp_context_t *c = (comp_context_t *)ctx;
     const char *p = s->cmd_buf;
@@ -3272,6 +3642,7 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
         case 'K': /* RIP_KILL_MOUSE — clear all mouse regions */
             s->num_mouse_regions = 0;
             s->query_hover_field = -1;
+            s->field_focus = -1;
             break;
         case 'M': /* RIP_MOUSE — define mouse region
                    * num:2 x0:XY y0:XY x1:XY y1:XY clk:1 clr:1 hotkey:2 res:3 text
@@ -3301,6 +3672,8 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                  * always 0, and the clk flag was never captured at all.
                  * The text offset (17) was and remains correct. */
                 r->hotkey = (uint8_t)hotkey;
+                r->key_aliases = (uint8_t)(mega_digit(p[10]) & 6);
+                r->tab_order = s->field_order_enabled ? (uint32_t)mega3(p + 14) : 0;
                 r->flags  = RIP_MF_ACTIVE | RIP_MF_PLAIN;
                 if (mega_digit(p[10]) & 1) r->flags |= RIP_MF_INVERT;
                 if (mega_digit(p[11])) r->flags |= RIP_MF_RESET;
@@ -3367,6 +3740,9 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                    * become the host command.  (The comment here previously
                    * claimed a fallback that has never existed in the code.) */
             if (len >= 12) {
+                /* Reject oversized keys before drawing. Truncating the
+                 * two-digit argument could create an unintended wildcard. */
+                if (mega2(p + 8) > 255) break;
                 int16_t bx0 = mega2(p), by0 = scale_y(mega2(p + 2));
                 int16_t bx1 = mega2(p + 4), by1 = scale_y1(mega2(p + 6));
                 rip_button_style_t *bs = &s->button_style;
@@ -3514,6 +3890,8 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                     r->hotkey = (uint8_t)(mega2(p + 8) & 0xFF);
                     {
                         int bflags = mega_digit(p[10]);
+                        r->key_aliases = (uint8_t)(bflags & 6);
+                        r->tab_order = 0;
                         if (bflags & 1) r->flags |= RIP_MF_SEND_CHAR;
                         if (bflags & 2) r->flags |= RIP_MF_RADIO;
                         if (bflags & 4) r->flags |= RIP_MF_TOGGLE;
@@ -3551,6 +3929,12 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                 int16_t gx0 = mega2(p), gy0 = scale_y(mega2(p + 2));
                 int16_t gx1 = mega2(p + 4), gy1 = scale_y1(mega2(p + 6));
                 int16_t gw = gx1 - gx0 + 1, gh = gy1 - gy0 + 1;
+                unsigned slot = s->clipboard_slots_enabled ? (unsigned)mega_digit(p[8]) : 0;
+                if (slot) {
+                    if (slot <= 4)
+                        rip_capture_extra_clipboard(s, slot - 1, gx0, gy0, gw, gh);
+                    break;
+                }
                 (void)rip_clipboard_capture(s, gx0, gy0, gw, gh);
             }
             break;
@@ -3558,7 +3942,10 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                    * x:2 y:2 mode:2 res:1 */
             /* Slot 102 checks arg 3 at 0xD374, independently of the
              * mode in arg 2 passed to the blitter at 0xD3B7. */
-            if (len >= 7 && mega_digit(p[6]) <= 4 && s->clipboard.valid && s->clipboard.data) {
+            if (len >= 7 && (unsigned)mega_digit(p[6]) <= 4) {
+                unsigned slot = s->clipboard_slots_enabled ? (unsigned)mega_digit(p[6]) : 0;
+                const rip_clipboard_t *clip = slot ? &s->extra_clipboards[slot - 1] : &s->clipboard;
+                if (!clip->valid || !clip->data) break;
                 int16_t px = mega2(p), py = scale_y(mega2(p + 2));
                 /* mode at p+4: 0=COPY, 1=XOR, 2=OR, 3=AND, 4=NOT source — the
                  * RIPscrip wire encoding, confirmed against RIPSCRIP.DLL
@@ -3568,51 +3955,24 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                  * were corrected 2026-08-12. */
                 uint8_t mode = (len >= 6) ? mega2(p + 4) : 0;
                 if (mode > 4) mode = 0;
-                rip_blit_pixels(s, px, py, s->clipboard.data,
-                                (uint16_t)s->clipboard.width,
-                                (uint16_t)s->clipboard.height,
-                                s->clipboard.width, s->clipboard.height, mode);
+                rip_blit_pixels(s, px, py, clip->data,
+                                (uint16_t)clip->width, (uint16_t)clip->height,
+                                clip->width, clip->height, mode);
             }
             break;
 
         /* ── Text blocks (BEGIN_TEXT / REGION_TEXT / END_TEXT) ──── */
-        case 'T': /* RIP_BeginText — define text region
-                   * x0:XY y0:XY x1:XY y1:XY column:1 article:1
-                   * RIPtel checks both selectors at 0xA56D and 0xA589,
-                   * including when |J has enabled base 64. */
-            if (len >= 10) {
-                unsigned column = (unsigned)mega_digit(p[8]);
-                unsigned article = (unsigned)mega_digit(p[9]);
-                if (column >= 36 || article >= 36) break;
-                s->text_block.column = (uint8_t)column;
-                s->text_block.article = (uint8_t)article;
-                s->text_block.x0 = mega2(p);
-                s->text_block.y0 = scale_y(mega2(p + 2));
-                s->text_block.x1 = mega2(p + 4);
-                s->text_block.y1 = scale_y1(mega2(p + 6));
-                s->text_block.cur_y = s->text_block.y0;
-                s->text_block.active = true;
-            }
+        case 'T': /* RIP_BeginText: rectangle, column, article */
+            article_define(s, p, len, false);
             break;
-        case 't': /* RIP_REGION_TEXT — one line in text block (Level 1).
-                   * justify:1, text.
-                   * L16: previously passed NULL font to draw_text, which made
-                   * draw_text early-return — every byte in the bitmap path
-                   * was silently dropped.  Also missed $variable expansion.
-                   * RIPtel checks the selector at 0x3C033. The current
-                   * bitmap renderer left-aligns both accepted values. */
-            if (s->text_block.active && len >= 1 && mega_digit(p[0]) <= 1) {
-                int tstart = 1;
-                if (tstart < len) {
-                    char tbuf[256];
-                    char vbuf[256];
-                    int tlen = unescape_text(p + tstart, len - tstart, tbuf, (int)sizeof(tbuf));
-                    tlen = rip_expand_variables(s, tbuf, tlen, vbuf, sizeof(vbuf));
-                    uint8_t tc = s->palette[s->draw_color & 0x0F];
-                    draw_text(s->text_block.x0, s->text_block.cur_y,
-                              vbuf, tlen, cp437_8x16, 16, tc, 0xFF);
-                    s->text_block.cur_y += 16;
-                }
+        case 't': /* RIP_REGION_TEXT: justify:1 text */
+            if (s->text_block.active && len > 1 &&
+                mega_digit(p[0]) <= (s->text_alignment_enabled ? 3 : 1)) {
+                int justify = mega_digit(p[0]);
+                char tbuf[256], vbuf[256];
+                int n = unescape_text(p + 1, len - 1, tbuf, sizeof(tbuf));
+                n = rip_expand_variables(s, tbuf, n, vbuf, sizeof(vbuf));
+                article_render(s, justify, vbuf, n);
             }
             break;
         case 'E': /* RIP_END_TEXT */
@@ -3847,25 +4207,8 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
             }
             break;
 
-        case 'e': /* RIP_BeginExtendedText, slot 93, RVA 0xA5ED.
-                   * Rectangle, column, article, flags, highlight, res:8,
-                   * then search terms. Word highlighting is not rendered. */
-            if (len >= 24) {
-                unsigned column = mega_digit(p[8]);
-                unsigned article = mega_digit(p[9]);
-                unsigned flags = mega4(p + 10);
-                if (column >= 36 || article == 0 || article >= 36 ||
-                    flags > 3 || ((flags & 2) &&
-                    (mega2(p + 14) > 255 || len == 24))) break;
-                s->text_block.active = true;
-                s->text_block.column = (uint8_t)column;
-                s->text_block.article = (uint8_t)article;
-                s->text_block.x0 = mega2(p);
-                s->text_block.y0 = scale_y(mega2(p + 2));
-                s->text_block.x1 = mega2(p + 4);
-                s->text_block.y1 = scale_y1(mega2(p + 6));
-                s->text_block.cur_y = s->text_block.y0;
-            }
+        case 'e': /* RIP_BeginExtendedText: adds flags:4 highlight:2 res:8 search words */
+            article_define(s, p, len, true);
             break;
 
         case 'k': /* RIP_KILL_ENCLOSED_MOUSE_FIELDS — x0:XY y0:XY x1:XY y1:XY res:4
@@ -3907,6 +4250,7 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                 if (kflags & 0x07u) {          /* none of 1/2/4 -> kill nothing */
                     uint16_t kept = 0;
                     int16_t hover = -1;
+                    int16_t focus = -1;
                     for (uint16_t i = 0; i < s->num_mouse_regions; i++) {
                         rip_mouse_region_t *r = &s->mouse_regions[i];
                         bool contained = (r->x0 >= kx0 && r->x1 <= kx1 &&
@@ -3924,6 +4268,8 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                              * A replacement at its old index is a new hover. */
                             if (s->query_hover_field == (int16_t)i)
                                 hover = (int16_t)kept;
+                            if (s->field_focus == (int16_t)i)
+                                focus = (int16_t)kept;
                             if (kept != i)
                                 s->mouse_regions[kept] = *r;
                             kept++;
@@ -3931,6 +4277,7 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                     }
                     s->num_mouse_regions = kept;
                     s->query_hover_field = hover;
+                    s->field_focus = focus;
                 }
             }
             break;
@@ -3950,9 +4297,9 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                    * "RIP_PlayAudio".  The driver imports sndPlaySoundA and
                    * PlaySoundA from WINMM.
                    *
-                   * RIPlib performs no audio itself: the request goes to the
-                   * host over the TX FIFO behind the CMD_PLAY_SOUND marker,
-                   * exactly as '|1Z' does for MIDI, and the host decides.
+                   * The host owns playback. The service callback separates
+                   * audio and MIDI. Without one, both commands retain the
+                   * legacy CMD_PLAY_SOUND marker on the TX FIFO.
                    * "$OFF$" is forwarded as an empty name, which is this
                    * library's spelling of "stop".
                    *
@@ -3961,19 +4308,7 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                 const char *fname = p + 4;
                 int fname_len = len - 4;
                 bool off = (fname_len == 5 && memcmp(fname, "$OFF$", 5) == 0);
-                if (off) {
-                    char snd_buf[2];
-                    snd_buf[0] = (char)0x3D;  /* CMD_PLAY_SOUND marker */
-                    snd_buf[1] = '\0';        /* empty name == stop        */
-                    riplib_host_tx(snd_buf, 2);
-                } else if (fname_len > 0 && fname_len <= 64) {
-                    char snd_buf[70];
-                    int copy = fname_len < 68 ? fname_len : 68;
-                    snd_buf[0] = (char)0x3D;
-                    memcpy(snd_buf + 1, fname, (size_t)copy);
-                    snd_buf[1 + copy] = '\0';
-                    riplib_host_tx(snd_buf, 2 + copy);
-                }
+                rip_sound_event(s, RIP_SERVICE_AUDIO, off ? "" : fname, off ? 0 : fname_len);
             }
             break;
 
@@ -4032,9 +4367,8 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                    *     and selects article 1, which is what a news reader
                    *     would do.
                    *
-                   * RIPlib records the index for a host that wants it and
-                   * emits nothing.  Selecting an article is a session
-                   * concept, not a rendering one. */
+                   * Select the article and its current column without
+                   * sending a reply. No matching column means no output. */
             if (len >= 6) {
                 /* Gate on SIX, not two.  The handler reads only args[0],
                  * but slot 86 records mega2 + mega4 and the driver will not
@@ -4042,8 +4376,12 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
                  * truncated one would act where the driver stays silent.
                  * Same discipline as '|1g', '|2p' and '|2s'. */
                 int16_t article = mega2(p);
-                if (article >= 0 && article < 36)
+                if (article >= 0 && article < 36) {
                     s->selected_article = (uint8_t)article;
+                    rip_article_column_t *col = article_next(s);
+                    if (col) s->text_block = col->block;
+                    else s->text_block.active = false;
+                }
                 /* else: "Invalid article number" -- the driver rejects it
                  * and draws nothing, so neither do we. */
             }
@@ -4052,18 +4390,12 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
         case 'Z': /* RIP_PLAY_MIDI — MIDI file playback.
                    * DLL ground truth: sends to the Windows MIDI sequencer via
                    * CB_PLAY_MIDI.  Format: mode:2 res:2 filename.
-                   * RIPlib:same TX FIFO path as RIP_PLAY_AUDIO. */
+                   * MIDI and audio share the legacy TX fallback. */
             if (len >= 4) {
                 const char *fname = p + 4;
                 int fname_len = len - 4;
-                if (fname_len > 0 && fname_len <= 64) {
-                    char snd_buf[70];
-                    snd_buf[0] = (char)0x3D; /* CMD_PLAY_SOUND marker */
-                    int copy = fname_len < 68 ? fname_len : 68;
-                    memcpy(snd_buf + 1, fname, (size_t)copy);
-                    snd_buf[1 + copy] = '\0';
-                    riplib_host_tx(snd_buf, 2 + copy);
-                }
+                if (fname_len > 0)
+                    rip_sound_event(s, RIP_SERVICE_MIDI, fname, fname_len);
             }
             break;
 
@@ -4674,6 +5006,7 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
              * constructing a fresh window (0x20B72..0x20C5B). */
             if (s->tw_cells != s->tw_use_cells || tw_x0 != s->tw_x0 || tw_y0 != s->tw_y0 ||
                 tw_x1 != s->tw_x1 || tw_y1 != s->tw_y1 || font != s->tw_font_size) {
+                memset(&s->tw_ansi, 0, sizeof(s->tw_ansi));
                 s->tw_cur_x = tw_x0;
                 s->tw_cur_y = scale_y(tw_y0);
                 /* The new-window path (0x82FB) tests the whole flags
@@ -5950,6 +6283,36 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
  * lastChar  saved at pContext+0x9F for '!' line-boundary detection.
  * ══════════════════════════════════════════════════════════════════ */
 
+void rip_set_service_handler(rip_state_t *s, rip_service_handler_t handler, void *user) {
+    if (!s) return;
+    s->service_handler = handler;
+    s->service_user = user;
+}
+
+bool rip_cancel_prompt(rip_state_t *s) {
+    if (!s || !s->query_pending) return false;
+    s->query_pending = false;
+    s->query_response_len = 0;
+    memset(s->query_var_name, 0, sizeof(s->query_var_name));
+    memset(s->query_response, 0, sizeof(s->query_response));
+    return true;
+}
+
+void rip_sound_event(rip_state_t *s, rip_service_kind_t kind, const char *name, int len) {
+    if (len < 0 || len > 64) return;
+    if (s->service_handler) {
+        s->service_handler(s->service_user, kind, name, len);
+    } else if (kind == RIP_SERVICE_TONE && len == 4 && !memcmp(name, "BEEP", 4)) {
+        riplib_host_tx("\x07", 1);
+    } else {
+        char packet[66];
+        packet[0] = 0x3D;
+        memcpy(packet + 1, name, (size_t)len);
+        packet[1 + len] = '\0';
+        riplib_host_tx(packet, len + 2);
+    }
+}
+
 void rip_set_ansi_handler(rip_state_t *s, rip_ansi_handler_t handler, void *user) {
     if (!s) return;
     s->ansi_handler = handler;
@@ -5977,33 +6340,71 @@ static void rip_idle_text(rip_state_t *s, comp_context_t *c, uint8_t ch) {
  * it to the terminal through the final byte, including inside a |w. */
 enum { ESC_IDLE, ESC_START, ESC_CSI, ESC_ZERO, ESC_ONE, ESC_TWO, ESC_ANSI };
 
-/* A small standalone |w fallback. An embedder with an ANSI handler owns
- * all CSI processing, including replies. Ignore unsupported parameters
- * through the final byte rather than acting on a valid-looking suffix. */
+static void tw_ansi_save(rip_state_t *s, bool save) {
+    if (save) {
+        s->tw_ansi.x = s->tw_cur_x;
+        s->tw_ansi.y = s->tw_cur_y;
+        s->tw_ansi.saved = true;
+    } else if (s->tw_ansi.saved) {
+        s->tw_cur_x = s->tw_ansi.x;
+        s->tw_cur_y = s->tw_ansi.y;
+    }
+}
+
+static void tw_sgr(rip_state_t *s, unsigned count) {
+    static const uint8_t ega[8] = {0, 4, 2, 6, 1, 5, 3, 7};
+    /* Extended colors have their own subparameters. Ignore the entire
+     * sequence rather than treating RGB components as individual SGRs. */
+    for (unsigned i = 0; i < count; i++) {
+        unsigned n = s->tw_csi_param[i];
+        if (n == 38 || n == 48 || n == 58) return;
+    }
+    for (unsigned i = 0; i < count; i++) {
+        unsigned n = s->tw_csi_param[i];
+        if (!s->tw_ansi.styled) s->tw_ansi.fg = 7;
+        if (n == 0 || n == UINT16_MAX) {
+            s->tw_ansi.fg = 7;
+            s->tw_ansi.bg = 0;
+            s->tw_ansi.bold = s->tw_ansi.inverse = s->tw_ansi.conceal = false;
+        } else if (n == 1 || n == 22) s->tw_ansi.bold = (n == 1);
+        else if (n == 7 || n == 27) s->tw_ansi.inverse = (n == 7);
+        else if (n == 8 || n == 28) s->tw_ansi.conceal = (n == 8);
+        else if (n == 39) s->tw_ansi.fg = 7;
+        else if (n == 49) s->tw_ansi.bg = 0;
+        else if (n >= 30 && n <= 37) s->tw_ansi.fg = ega[n - 30];
+        else if (n >= 40 && n <= 47) s->tw_ansi.bg = ega[n - 40];
+        else if (n >= 90 && n <= 97) s->tw_ansi.fg = ega[n - 90] + 8;
+        else if (n >= 100 && n <= 107) s->tw_ansi.bg = ega[n - 100] + 8;
+        else continue;
+        s->tw_ansi.styled = true;
+    }
+}
+
+/* Standalone cell windows only. Consume private and oversized CSI through
+ * the final byte, without executing a valid-looking parameter suffix. */
 static void tw_csi_byte(rip_state_t *s, comp_context_t *c, uint8_t ch) {
-    enum { EMPTY, FIRST, SEPARATOR, SECOND, INVALID };
     uint16_t *p = s->tw_csi_param;
-    uint8_t state = s->tw_csi_state;
-    if (state == INVALID) return;
+    unsigned i = s->tw_csi_state;
+    const unsigned limit = sizeof(s->tw_csi_param) / sizeof(*p);
+    if (i >= limit) return;
     if (ch >= '0' && ch <= '9') {
-        unsigned i = state >= SEPARATOR;
-        uint32_t value = 10u * p[i] + (ch - '0');
-        if (value > INT16_MAX) {
-            s->tw_csi_state = INVALID;
-            return;
-        }
-        p[i] = (uint16_t)value;
-        s->tw_csi_state = i ? SECOND : FIRST;
-    } else if (ch == ';' && state == FIRST) {
-        s->tw_csi_state = SEPARATOR;
-    } else if ((ch == 'H' && state == EMPTY) ||
-               ((ch == 'H' || ch == 'f') && state == SECOND)) {
-        tw_move_cursor(s, c, (int16_t)(p[1] ? p[1]-1 : 0), (int16_t)(p[0] ? p[0]-1 : 0));
-    } else if (ch == 'J' && state == FIRST && p[0] == 2) {
-        /* Approximate the ANSI background with the graphics background.
-         * The standalone window has no SGR attribute state. */
-        tw_erase(s, c, true);
-    } else if (ch == 'n' && state == FIRST && p[0] == 6) {
+        uint32_t value = (p[i] == UINT16_MAX ? 0 : 10u * p[i]) + (ch - '0');
+        if (value > INT16_MAX) s->tw_csi_state = UINT8_MAX;
+        else p[i] = (uint16_t)value;
+        return;
+    }
+    if (ch == ';' && i+1 < limit) {
+        p[++s->tw_csi_state] = UINT16_MAX;
+        return;
+    }
+    if (ch < 0x40) {
+        s->tw_csi_state = UINT8_MAX;
+        return;
+    }
+
+    bool omitted = p[0] == UINT16_MAX;
+    int n = omitted ? 0 : p[0];
+    if (ch == 'n' && !i && n == 6) {
         int row = 0, col = 0;
         if (!s->tw_hidden) {
             row = 1 + (s->tw_cur_y - scale_y(s->tw_y0)) / tw_card_height(s);
@@ -6011,10 +6412,38 @@ static void tw_csi_byte(rip_state_t *s, comp_context_t *c, uint8_t ch) {
             col = 1 + (s->tw_cur_x - s->tw_x0) / tw_width[s->tw_font_size];
         }
         char reply[24];
-        int n = snprintf(reply, sizeof(reply), "\x1b[%d;%dR", row, col);
-        if (n > 0 && n < (int)sizeof(reply)) riplib_host_tx(reply, n);
-    } else {
-        s->tw_csi_state = INVALID;
+        int len = snprintf(reply, sizeof(reply), "\x1b[%d;%dR", row, col);
+        if (len > 0 && len < (int)sizeof(reply)) riplib_host_tx(reply, len);
+    } else if (s->tw_hidden) {
+        return;
+    } else if (ch == 'n' && !i && n == 5) {
+        riplib_host_tx("\x1b[0n", 4);
+    } else if (ch == 'm') {
+        tw_sgr(s, i+1);
+    } else if ((ch == 'H' || ch == 'f') && i <= 1) {
+        int col = i && p[1] != UINT16_MAX ? p[1] : 0;
+        tw_move_cursor(s, c, col ? col-1 : 0, n ? n-1 : 0);
+    } else if (i) {
+        return;
+    } else if (ch >= 'A' && ch <= 'D') {
+        /* An absent parameter moves one cell. An explicit zero does
+         * nothing. Clamp before narrowing even for 32767B / 32767C. */
+        if (!omitted && !n) return;
+        int width = tw_width[s->tw_font_size], height = tw_card_height(s);
+        int row = (s->tw_cur_y - scale_y(s->tw_y0)) / height;
+        int col = (s->tw_cur_x - s->tw_x0) / width;
+        int step = omitted ? 1 : n;
+        if (ch == 'A') row -= step;
+        if (ch == 'B') row += step;
+        if (ch == 'C') col += step;
+        if (ch == 'D') col -= step;
+        tw_move_cursor(s, c, col, row);
+    } else if (ch == 'K' || ch == 'J') {
+        tw_clear(s, ch == 'J', n, tw_ansi_color(s, false));
+    } else if (ch == 'S' || ch == 'T') {
+        tw_scroll(s, omitted ? 1 : n, ch == 'T');
+    } else if ((ch == 's' || ch == 'u') && omitted) {
+        tw_ansi_save(s, ch == 's');
     }
 }
 
@@ -6023,9 +6452,11 @@ static bool rip_terminal_escape(rip_state_t *s, comp_context_t *c, uint8_t ch) {
     if (pending == ESC_START && ch == '[') {
         s->esc_detect = ESC_CSI;
         s->tw_csi_state = 0;
-        s->tw_csi_param[0] = s->tw_csi_param[1] = 0;
+        s->tw_csi_param[0] = UINT16_MAX;
         return true;
     }
+    if (pending == ESC_START && (ch == '7' || ch == '8') && tw_standalone(s))
+        tw_ansi_save(s, ch == '7');
     if (pending >= ESC_CSI && s->tw_use_cells && !s->ansi_handler && !s->rip_disabled &&
         (s->tw_hidden || (s->tw_active && s->tw_cells)))
         tw_csi_byte(s, c, ch);
@@ -6071,6 +6502,14 @@ static bool rip_terminal_escape(rip_state_t *s, comp_context_t *c, uint8_t ch) {
 static void rip_dispatch_byte(rip_state_t *s, void *ctx, uint8_t ch) {
     comp_context_t *c = (comp_context_t *)ctx;
     g_rip_state = s;
+
+    /* A RIP line owns its full CRLF terminator. Otherwise its LF becomes
+     * a spurious blank row in |w. Preserve ordinary terminal CRLF and the
+     * legacy passthrough contract outside opt-in cell mode. */
+    if (s->rip_line_cr) {
+        s->rip_line_cr = false;
+        if (ch == '\n') { s->last_char = ch; return; }
+    }
 
     /* DLL: suppress DEL (0x7F) only.  High bytes (0x80-0xFE) must pass through
      * for CP437 box-drawing characters in ANSI passthrough mode.  The original
@@ -6202,6 +6641,7 @@ reprocess:
             s->cmd_char  = 0;
             s->cmd_len   = 0;
             clear_levels(s);
+            s->rip_line_cr = s->tw_use_cells && ch == '\r';
             s->last_char = ch;
             s->state     = RIP_ST_IDLE;
             break;
@@ -6293,6 +6733,7 @@ reprocess:
             s->cmd_char  = 0;
             s->cmd_len   = 0;
             clear_levels(s);
+            s->rip_line_cr = s->tw_use_cells && ch == '\r';
             s->last_char = ch;
             s->state     = RIP_ST_IDLE;
             break;
@@ -6384,6 +6825,7 @@ reprocess:
             s->cmd_len   = 0;
             clear_levels(s);
             if (ch == '\r' || ch == '\n') {
+                s->rip_line_cr = s->tw_use_cells && ch == '\r';
                 s->last_char = ch;
                 s->state = RIP_ST_IDLE;
             } else {
@@ -6401,6 +6843,7 @@ reprocess:
      * ─────────────────────────────────────────────────────────── */
     case RIP_ST_SUPPRESS:
         if (ch == '\r' || ch == '\n') {
+            s->rip_line_cr = s->tw_use_cells && ch == '\r';
             s->last_char = ch;
             s->state = RIP_ST_IDLE;
         } else if (ch == '!') {
@@ -6429,6 +6872,7 @@ reprocess:
             clear_levels(s);
             s->state = RIP_ST_COMMAND;
         } else if (ch == '\r' || ch == '\n') {
+            s->rip_line_cr = s->tw_use_cells && ch == '\r';
             s->last_char = ch;
             s->state = RIP_ST_IDLE;
         }
@@ -6440,6 +6884,7 @@ reprocess:
      * ─────────────────────────────────────────────────────────── */
     case RIP_ST_LEVEL1_LETTER:
         if (ch == '\r' || ch == '\n') {
+            s->rip_line_cr = s->tw_use_cells && ch == '\r';
             s->last_char = ch;
             s->is_level1 = false;
             s->state = RIP_ST_IDLE;
@@ -6458,6 +6903,7 @@ reprocess:
      * ─────────────────────────────────────────────────────────── */
     case RIP_ST_LEVEL2_LETTER:
         if (ch == '\r' || ch == '\n') {
+            s->rip_line_cr = s->tw_use_cells && ch == '\r';
             s->last_char = ch;
             s->is_level2 = false;
             s->state = RIP_ST_IDLE;
@@ -6475,6 +6921,7 @@ reprocess:
      * ─────────────────────────────────────────────────────────── */
     case RIP_ST_LEVEL3_LETTER:
         if (ch == '\r' || ch == '\n') {
+            s->rip_line_cr = s->tw_use_cells && ch == '\r';
             s->last_char = ch;
             s->is_level3 = false;
             s->is_level9 = false;
@@ -6500,6 +6947,7 @@ reprocess:
             clear_levels(s);
             s->state = RIP_ST_COMMAND;
         } else if (ch == '\r' || ch == '\n') {
+            s->rip_line_cr = s->tw_use_cells && ch == '\r';
             s->last_char = ch;
             s->state = RIP_ST_IDLE;
         }

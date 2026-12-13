@@ -22,6 +22,13 @@
 #define H 400
 #define TX_CAPTURE_MAX 8192
 
+/* The checked-in frames use EGA slots 240..255. Translate ALL 256
+ * indices by the same offset modulo 256. This bijection preserves the
+ * difference between untouched pixels (fixture byte 0) and explicit
+ * EGA black (fixture byte 240), even on a port where black is slot 0.
+ * With the default base both translations are the identity. */
+enum { FIXTURE_EGA_BASE = 240 };
+
 static uint8_t fb[W * H];
 static uint16_t palette[256];
 static uint8_t tx_capture[TX_CAPTURE_MAX];
@@ -60,7 +67,7 @@ void riplib_host_tx(const char *buf, int len) {
 }
 
 static void init_fixture(rip_state_t *s, comp_context_t *ctx) {
-    memset(fb, 0, sizeof(fb));
+    memset(fb, (uint8_t)(RIPLIB_PALETTE_BASE - FIXTURE_EGA_BASE), sizeof(fb));
     memset(palette, 0, sizeof(palette));
     memset(tx_capture, 0, sizeof(tx_capture));
     tx_len = 0;
@@ -75,10 +82,10 @@ static void cleanup_fixture(rip_state_t *s) {
     if (s) psram_arena_destroy(&s->psram_arena);
 }
 
-static uint64_t fnv1a64(const uint8_t *data, size_t len) {
+static uint64_t fixture_frame_hash(const uint8_t *data, size_t len) {
     uint64_t hash = 14695981039346656037ull;
     for (size_t i = 0; i < len; i++) {
-        hash ^= (uint64_t)data[i];
+        hash ^= (uint8_t)(data[i] + FIXTURE_EGA_BASE - RIPLIB_PALETTE_BASE);
         hash *= 1099511628211ull;
     }
     return hash;
@@ -274,7 +281,7 @@ static int run_case(const char *name) {
     for (size_t i = 0; i < script_len; i++)
         rip_process(&s, &ctx, script[i]);
 
-    actual_frame_hash = fnv1a64(fb, sizeof(fb));
+    actual_frame_hash = fixture_frame_hash(fb, sizeof(fb));
     if (actual_frame_hash != expect.frame_hash) {
         printf("FAIL: frame hash mismatch (expected 0x%016llX got 0x%016llX)\n",
                (unsigned long long)expect.frame_hash,

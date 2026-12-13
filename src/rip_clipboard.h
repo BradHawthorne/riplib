@@ -48,6 +48,10 @@ bool rip_clipboard_store_pixels(rip_state_t *s,
                                 uint16_t width,
                                 uint16_t height);
 
+/* Capture to one optional auxiliary slot, indexed 0..3. */
+void rip_capture_extra_clipboard(rip_state_t *s, unsigned index, int16_t x,
+                                 int16_t y, int16_t width, int16_t height);
+
 /* Capture a rectangle of the framebuffer into the clipboard. */
 bool rip_clipboard_capture(rip_state_t *s,
                            int16_t x, int16_t y,

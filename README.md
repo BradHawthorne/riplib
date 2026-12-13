@@ -280,6 +280,7 @@ riplib/
 │   ├── ripscrip2.c       Level 2 port system + widgets
 │   ├── rip_preproc.c     <<IF>>/<<ELSE>>/<<ENDIF>> preprocessor
 │   ├── rip_variables.c   $VAR$ expansion + IF-expr evaluator
+│   ├── rip_maf.c         MicroANSI cell font bank reader
 │   ├── rip_clipboard.c   Clipboard capture/blit/scale
 │   ├── rip_icons.c       Icon pipeline
 │   ├── rip_icn.c         ICN format decoder
@@ -357,8 +358,9 @@ ctest --test-dir build --output-on-failure
 
 The suite includes rendering, parser, compatibility, and audit checks:
 - `test_drawing` — 43 rendering primitives, fonts, and edge-case checks.
-- `test_ripscrip` — 397 checks covering FSM transitions, dispatched commands, mouse
+- `test_ripscrip` — checks covering FSM transitions, dispatched commands, mouse
   hit-testing, variable expansion, host callbacks, port system.
+- `terminal_reply_tests` — 100 requests from the [live RIPtel comparison](docs/riptel-help/PARITY.md), replayed into one library session without a network connection. Requires Python.
 - `test_compat` — 6 fixture replays with FNV-1a frame-hash lockdown so
   pixel-level regressions show up immediately.
 - `test_corpus` — replays authentic TeleGrafix `.RIP` scenes byte-for-byte,
@@ -384,6 +386,22 @@ including the next native line command's clipping and ROP calls.
 selection/protection cases and three reset sequences. Style switching now
 restores independent slots; port switching retains the selected style.
 
+### Terminal integration
+
+Set `state.tw_use_cells = true` after `rip_init_first` for RIPtel-style
+standard text windows. See [standalone ANSI handling](docs/spec/01-wire-format.md)
+for movement, color, status, erasure and scrolling. For local fonts use
+[MicroANSI banks](docs/spec/08-font-specification.md). The optional
+`rip_set_service_handler` routes private sound and prompt events to a
+host callback while preserving actual query replies. With no service
+handler, the original byte markers remain available.
+
+Call `rip_field_key_state` for host-driven Tab navigation and hotkeys.
+Review [optional host extensions](docs/riptel-help/RESEARCH.md#optional-host-extensions)
+before enabling field order, additional text alignments or numbered clipboards.
+The default remains compatible with legacy streams. Recompile applications
+using the changed session and mouse-region structures.
+
 ### Optional RIPtel comparisons
 
 With Python packages `pefile` and `unicorn`, a local copy of RIPtel 3.00.04's
@@ -395,6 +413,9 @@ python scripts/dll-mouse-field-fixtures.py /path/to/RIPSCRIP.DLL
 python scripts/dll-grid-fixtures.py /path/to/RIPSCRIP.DLL
 python scripts/dll-selector-fixtures.py /path/to/RIPSCRIP.DLL
 python scripts/dll-font-effects-fixtures.py /path/to/RIPSCRIP.DLL
+python scripts/dll-article-fixtures.py /path/to/RIPSCRIP.DLL
+python scripts/check-maf.py build/examples/rip2ppm /path/to/RIPscrip.maf
+python scripts/riptel-loopback.py --library build/tests/terminal_replies
 ```
 
 The fixtures check the driver hash and emulate selected routines in memory.

@@ -6,6 +6,7 @@ client updates its recent connections and session count even on loopback.
 
 import argparse
 import socket
+import subprocess
 import time
 
 
@@ -14,11 +15,17 @@ def digit2(n):
     return bytes([alphabet[n // 36], alphabet[n % 36]])
 
 
-def run(conn):
+def run(conn=None, library=None):
+    cases = []
     count = 0
 
     def check(name, request, expected):
         nonlocal count
+        if library:
+            if name == "terminal type":
+                return  # the host owns Telnet
+            cases.append((name, request, expected))
+            return
         conn.sendall(request)
         result = bytearray()
         deadline = time.monotonic() + 3
@@ -89,6 +96,32 @@ def run(conn):
     position("literal exclamation", b"\r!HELLO", 1, 7)
     position("STX", b"\x02|g0402|#\r\n", 3, 5)
     position("ANSI erase", b"\x1b[2J", 1, 1)
+    for op, row, col in (
+        (b"A", 1, 5), (b"B", 3, 5), (b"C", 2, 6), (b"D", 2, 4),
+        (b"0A", 2, 5), (b"0C", 2, 5), (b"99A", 1, 5), (b"99B", 4, 5),
+        (b"99C", 2, 10), (b"99D", 2, 1), (b"2H", 2, 1), (b"3;H", 3, 1),
+        (b";3H", 1, 3), (b"0;0H", 1, 1), (b"4;8f", 4, 8),
+        (b"s\x1b[4;8H\x1b[u", 2, 5), (b"31;1mZ", 2, 6),
+        (b"1K", 2, 5), (b"2K", 2, 5), (b"1J", 2, 5),
+        (b"4;10HXY", 4, 2), (b"4;6H\n", 4, 6),
+        (b"1;8H\t", 1, 9), (b"1;9H\t", 1, 10), (b"1;10H\t", 1, 10),
+    ):
+        position(f"CSI {op!r}", b"\x1b[2;5H\x1b[" + op, row, col)
+    position("saved cursor", b"\x1b[2;5H\x1b7\x1b[4;8H\x1b8", 2, 5)
+    check("status", b"\x1b[5n", b"\x1b[0n")
+    for ending in (b"|#\r\n", b"|\r\n", b"\r\n", b"|#\r", b"|#\n", b"|!\r\n"):
+        position(f"RIP line {ending!r}", b"\x01|g0301" + ending, 2, 4)
+    position("second LF belongs to text", b"\x01|g0301|#\r\n\n", 3, 4)
+    position("restore small window", b"\x1b[2;4H", 2, 4)
+    query("reactivate", b"$COFF$$DTW$$ATW$$CURX$,$CURY$,$CURSOR$", b"3,1,NO")
+    query("erase window", b"$CON$$ETW$$CURX$,$CURY$,$CURSOR$", b"0,0,YES")
+    literal = b"$TWW$,$TWH$,$TWX0$,$TWY0$,$TWX1$,$TWY1$,$PORTW$,$PORTH$,$TWHOME$"
+    query("literal names", literal, literal)
+    for font, (rows, cols) in enumerate(((42, 80), (42, 91), (24, 80), (24, 91), (39, 40))):
+        window = b"\x01|w000009031" + str(font).encode() + b"|#\r\n"
+        position(f"small font {font}", reset + window + b"\x1b[2;4H", 2, 4)
+        query(f"maximize {font}", b"$MTW$$CURX$,$CURY$", b"0,0")
+        position(f"maximum {font}", b"\x1b[99;99H", rows, cols)
     position("extended window", b"\x01|b05050F0F0F0F00000000|#\r\n", 1, 1)
     query("extended", b"$TWFONT$,$ISEXTWIN$", b"1,1")
     position("standard window", b"\x01|w03050D0911|#\r\n", 1, 1)
@@ -114,14 +147,51 @@ def run(conn):
         b"$BASEMATH$,$WORLD$,$WORLDW$,$WORLDH$,$COORDSIZE$",
         b"36,1280:960,1280,960,2",
     )
-    conn.sendall(reset)
-    print(f"PASS {count} RIPtel loopback checks")
+    if library:
+        compare_library(library, cases)
+    else:
+        conn.sendall(reset)
+        print(f"PASS {count} RIPtel loopback checks")
+
+
+def compare_library(exe, cases):
+    """Keep each intentional host boundary or device difference explicit."""
+    data = "".join(command.hex() + "\n" for _, command, _ in cases)
+    replies = subprocess.run(
+        [exe], input=data, stdout=subprocess.PIPE, text=True, check=True, timeout=30
+    ).stdout.splitlines()
+    if len(replies) != len(cases):
+        raise ValueError(f"{len(replies)} reply records for {len(cases)} requests")
+    # The standalone parser delegates ANSI outside explicit standard cells.
+    host = {"disable suppresses probe and reset", "visible reset", "extended window",
+            "restored", "base 64", "world change"}
+    exceptions = {
+        "both probes": b"RIPSCRIP032001\n" * 2,
+        "enable": b"RIPSCRIP032001\n",
+        "case": b"640:350,640:350,640:350,RIPSCRIP032001\r",
+        "maximum 4": b"\x1b[25;40R",  # capped to a 400-line device
+    }
+    same = 0
+    for (name, _, wire), line in zip(cases, replies):
+        raw = wire[:-1] if wire.endswith(b"\r\n") else wire
+        want = b"" if name in host else exceptions.get(name, raw)
+        got = bytes.fromhex(line)
+        if got != want:
+            raise ValueError(f"{name}: expected {want!r}, got {got!r}")
+        same += (got == raw)
+    print(f"PASS {len(cases)} RIPlib replies, {same} match RIPtel after Telnet CR handling")
+
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=0)
+    parser.add_argument("--library", metavar="TERMINAL_REPLIES",
+                        help="replay into the test executable instead of opening a socket")
     args = parser.parse_args()
+    if args.library:
+        run(library=args.library)
+        raise SystemExit(0)
     with socket.socket() as server:
         server.bind(("127.0.0.1", args.port))
         server.listen(1)
