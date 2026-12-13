@@ -3,12 +3,11 @@
 ==       SEGMENT 6: v3.1 EXTENSIONS (§A2G.1 - §A2G.7)              ==
 =====================================================================
 
-The §A2G extensions are additions to the RIPscrip protocol that go
-beyond what TeleGrafix shipped in RIPSCRIP.DLL v3.0.7 (October 1997).
-All extensions are backward-compatible — they use existing command
-fields, previously unused parameter ranges, new command letters not
-in the v3.0 table, or new $VARIABLE$ names.  A v3.0 client receiving
-v3.1 traffic sees the additions as either no-ops or as literal text.
+The §A2G sections cover RIPlib extensions and renderer changes.
+The TeleGrafix driver identified in §12.1 reports 3.00.04. Check the
+individual command before sending an extension to an older client.
+For example, the driver rejects an entire |Y style change if the
+direction is 2 or 3.
 
 Protocol versioning:
 
@@ -88,113 +87,71 @@ circles, fills, text, copy operations, etc.
 §A2G.2  VERTICAL TEXT DIRECTION CORRECTION
 ---------------------------------------------------------------------
 
-The Borland BGI v1.54 specification defines VERT_DIR (direction=1)
-as "bottom to top" — the first character of the string is placed
-at the origin (bottom), and subsequent characters advance upward
-(decreasing Y).
+RIPscrip 1.54 defines direction 1 as bottom to top (BGI VERT_DIR).
+An earlier RIPlib implementation used clockwise glyphs advancing
+downward for direction 1. Revision X3 on 2026-08-12 restored the
+documented meaning and moved the previous behavior to direction 3.
 
-This renders English text backwards on screen. Reading top-to-
-bottom, "HELLO" appears as "OLLEH". No known BBS sends vertical
-text commands, so this behavior was never observed in practice.
+RIPlib's stroke renderer uses these advances within a string.
 
-REVISED 2026-08-12 (X3).  v3.1 originally REDEFINED direction 1 to
-render top-to-bottom.  That made content authored against either
-side read upside-down on the other, for no gain: the 1.54 wording
-is a statement of intent, not a defect report, and bottom-to-top is
-the conventional orientation for a rotated axis label.
+     Direction     Glyph rotation     Advance         Availability
+         0         Horizontal         Right           RIPscrip 1.54
+         1         Counterclockwise   Up              RIPscrip 1.54
+         2         Counterclockwise   Down            RIPlib
+         3         Clockwise          Down            RIPlib
 
-Direction 1 has been restored to its documented meaning, and the
-corrected top-to-bottom rendering moved to a NEW value, 3:
-
-     Direction 0: Horizontal, left to right (unchanged)
-     Direction 1: Vertical, BOTTOM TO TOP, CCW glyphs  (BGI VERT_DIR,
-                  as the 1.54 specification defines it)
-     Direction 2: Vertical, top to bottom, CCW glyph rotation
-     Direction 3: Vertical, top to bottom, CW  glyph rotation
-                  (this is what direction 1 did before the revision)
-
-Note for '|26' SCALABLE_TEXT: a 90-degree rotation maps to direction
-3, not 1 — mapping it to 1 would now run the text upward.
-
-For direction 1 (CW), characters are readable when tilting
-the head clockwise (right ear toward shoulder). This matches
-the English book spine convention (US/UK).
-
-For direction 2 (CCW), characters are readable when tilting
-the head counter-clockwise (left ear toward shoulder). This
-matches the French book spine convention.
-
-Both vertical directions advance the cursor downward (Y += width).
-The glyph rotation determines which way the reader tilts their
-head to read the text.
-
-Glyph coordinate transforms:
-
-     Direction 0 (horizontal):
-          screen_x = origin_x + stroke_dx
-          screen_y = origin_y - stroke_dy    (BGI Y inverted)
-
-     Direction 1 (CW, tilt head right):
-          screen_x = origin_x + stroke_dy
-          screen_y = origin_y + stroke_dx    (screen-CW rotation)
-
-     Direction 2 (CCW, tilt head left):
-          screen_x = origin_x - stroke_dy
-          screen_y = origin_y - stroke_dx    (screen-CCW rotation)
-
-     Wire format: !|Y010200|    (Triplex, dir=2 CCW, size 1)
+See §8.7 for the stroke coordinate transforms. RIPlib's bitmap
+graphics text renderer draws horizontally even when a vertical
+direction is stored. For |26 SCALABLE_TEXT, RIPlib maps a 90-degree
+rotation to direction 3 and a 270-degree rotation to direction 2.
 
 
 ---------------------------------------------------------------------
 §A2G.3  FONT ATTRIBUTE RENDERING
 ---------------------------------------------------------------------
 
-The RIP_FONT_ATTRIB command (|q) was present in v3.0 but the DLL
-never applied the attribute bits to the rendered output. The bits
-were parsed and stored but had no visual effect.
+RIP_FONT_ATTRIB (|q) controls font attributes. The shipping RIPtel
+3.00.04 driver reads masks 4 and 8 after glyph processing. Its helper
+at RVA 0x40A90 constructs two distinct line decorations. For horizontal
+text, mask 8 places a line through the text, consistent with strikeout.
+Mask 4 uses a separate font metric. The observed path does not establish
+a visual effect for masks 1 and 2. See §12 D-49 and
+scripts/dll-font-effects-fixtures.py for the geometry tests.
 
-LETTER CORRECTED 2026-08-12: this section previously placed the
-command on '|f'.  The driver's '|f' is RIP_SetWorldFrame; font
-attributes are on '|q'.  §A2G.3 therefore MOVES rather than being
-withdrawn — the feature is real, the letter was wrong.
-
-v3.1 implements all four attribute effects for BGI stroke fonts:
+RIPlib v3.1 implements the following local effects for BGI stroke fonts:
 
      Bit 0 (0x01) — BOLD:
-          Each stroke segment is drawn twice: once at the normal
-          position, once offset 1 pixel to the right. This
-          thickens the glyph without changing its metrics.
+          Draw an extra copy one pixel to the right before the
+          main pass. The character advance stays the same.
 
      Bit 1 (0x02) — ITALIC:
-          The X coordinate of each stroke point is sheared by
-          a factor proportional to the Y position:
-
-               shear = font.top * scale / 5
-
-          The entire glyph origin is offset by this shear amount,
-          creating a rightward lean at the top of the character.
-          Uses FPU for the shear calculation.
+          For each point in the main pass, add one quarter of its
+          scaled Y coordinate to its scaled X coordinate before
+          rotation. Integer division truncates toward zero.
 
      Bit 2 (0x04) — UNDERLINE:
           After the string is rendered, a horizontal line is drawn
-          at baseline + 2 pixels, spanning the full string width.
+          at the string origin Y + 2 pixels, spanning the advance.
           For vertical text, a vertical underline bar is drawn
           2 pixels left of the string origin.
 
-     Bit 3 (0x08) — SHADOW:
-          The entire string is rendered twice: first in a dimmed
-          shadow color offset (1, 1) pixels from the origin, then
-          in the normal color at the origin. The shadow color is
-          computed by halving each RGB332 channel:
+     Bit 3 (0x08) — SHADOW (RIPlib only):
+          Draw a shadow copy before the other passes. The offset
+          is (+1, +1) pixels for horizontal text and (0, +1) for
+          vertical text. RIPlib transforms the color byte directly.
+          Its appearance depends on the active palette.
 
                shadow_color = (color >> 1) & 0x6D
 
-Attributes are cumulative — bold+italic+underline is valid.
-Attributes only affect BGI stroke fonts (font IDs 1-10). The
-bitmap font (ID 0) ignores attributes.
+RIPlib applies these effects to loaded BGI stroke fonts (IDs 1–10).
+RIPlib and RIPtel combine valid masks by bitwise OR in the active
+style. A zero mask preserves the previous bits. A protected style,
+font 0 or a value above 15 prevents the update (§12 D-46).
 
-     Wire format: !|q03|      (bold + italic)
-                  !|q07|      (bold + italic + underline)
+Starting with a fresh style in RIPlib:
+
+     !|Y01000100|q03|          Select font 1, add bold and italic
+     !|q04|                    Add underline, leaving mask 7
 
 
 ---------------------------------------------------------------------
@@ -329,29 +286,20 @@ switching between protocols.
 
 
 ---------------------------------------------------------------------
-§A2G.7  EXTENDED TEXT DIRECTION (CCW)
+§A2G.7  EXTENDED TEXT DIRECTIONS
 ---------------------------------------------------------------------
 
-The RIP_FONT_STYLE (|Y) command's direction field is extended
-from two values to three:
+RIP_FONT_STYLE (|Y) takes four two-digit fields. The last pair is
+reserved as 00 in 1.54 and carries alignment flags in RIPtel 3.x
+(§2.7). These examples select Triplex, size 1.
 
-     dir=0: Horizontal, left to right          (v1.54)
-     dir=1: Vertical CW, top to bottom         (v3.1 corrected)
-     dir=2: Vertical CCW, top to bottom         (v3.1 new)
+     !|Y01010100|    Bottom to top, counterclockwise glyphs
+     !|Y01020100|    Top to bottom, counterclockwise glyphs (RIPlib)
+     !|Y01030100|    Top to bottom, clockwise glyphs (RIPlib)
 
-See §A2G.2 for the full description of the direction correction
-and the glyph rotation coordinate transforms.
-
-The direction field is a 2-digit MegaNum (range 0-1295), so
-values 0-2 are a small subset of the available range. Values
-3-35 are reserved for future use (e.g., arbitrary angle
-rotation with FPU, if needed).
-
-     Wire format: !|Y010200|    (Triplex, dir=2, size 1)
-
-Direction validation:
-     dir > 2 → command rejected (no state change)
-     dir 0-3 → stored in s->font_dir
+RIPtel slot 74 accepts directions 0 and 1. RIPlib accepts 0 through
+3. An out-of-range direction leaves the entire previous style intact.
+See §A2G.2 for the direction history and §14.3.5 for the driver check.
 
 
 =====================================================================

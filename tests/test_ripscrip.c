@@ -13,6 +13,11 @@
 #include "../src/rip_affine_oval.h"
 #include "../src/rip_clipboard.h"
 #include "fixtures/affine_oval.h"
+#include "fixtures/image_rops.h"
+#include "fixtures/gdi_raster.h"
+#include "fixtures/port_copy.h"
+#include "fixtures/port_lifecycle.h"
+#include "fixtures/style_slots.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -64,19 +69,33 @@ static void tx_reset(void) {
  * because the state is typically a stack local that becomes invalid
  * the moment its test function returns; the arena's base pointer is a
  * malloc()ed heap address and stays stable. */
-#define MAX_TRACKED_ARENAS 512
-static uint8_t *tracked_arenas[MAX_TRACKED_ARENAS];
-static int tracked_arena_count = 0;
+/* Multiple sessions can be live in one test. The number of allocations
+ * exceeds the test count and must not be bounded by a fixed array. */
+typedef struct tracked_arena {
+    struct tracked_arena *next;
+    uint8_t *base;
+} tracked_arena_t;
+static tracked_arena_t *tracked_arenas;
 
 static void track_arena(psram_arena_t *a) {
-    if (a->base && tracked_arena_count < MAX_TRACKED_ARENAS)
-        tracked_arenas[tracked_arena_count++] = a->base;
+    if (!a->base) return;
+    tracked_arena_t *item = malloc(sizeof(*item));
+    if (!item) {
+        fprintf(stderr, "cannot track test session allocation\n");
+        abort();
+    }
+    item->base = a->base;
+    item->next = tracked_arenas;
+    tracked_arenas = item;
 }
 
 static void cleanup_all_arenas(void) {
-    for (int i = 0; i < tracked_arena_count; i++)
-        free(tracked_arenas[i]);
-    tracked_arena_count = 0;
+    while (tracked_arenas) {
+        tracked_arena_t *item = tracked_arenas;
+        tracked_arenas = item->next;
+        free(item->base);
+        free(item);
+    }
 }
 
 static void init_fixture(rip_state_t *s, comp_context_t *ctx) {
@@ -99,6 +118,434 @@ static void feed_script(rip_state_t *s, comp_context_t *ctx, const char *script)
 static void feed_upload_bytes(rip_state_t *s, const uint8_t *data, size_t len) {
     for (size_t i = 0; i < len; i++)
         rip_file_upload_byte_state(s, data[i]);
+}
+
+static void test_tiled_blit_intersects_viewport(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const uint8_t pixels[6] = {1, 2, 3, 4, 5, 6};
+    TEST("tiled blit intersects viewport without moving tile phase");
+    init_fixture(&s, &ctx);
+    draw_set_clip(3, 3, 6, 6);
+    rip_blit_pixels_tiled(&s, 1, 1, 8, 8, pixels, 3, 2, DRAW_MODE_COPY);
+    for (int y = 0; y < H; y++) {
+        for (int x = 0; x < W; x++) {
+            uint8_t expected = (x >= 3 && x <= 6 && y >= 3 && y <= 6)
+                ? pixels[((y - 1) % 2) * 3 + (x - 1) % 3] : 0;
+            if (fb[y * W + x] != expected) {
+                FAIL("tile escaped viewport or its phase changed"); return;
+            }
+        }
+    }
+    rip_blit_pixels_tiled(&s, 20, 20, 25, 25, pixels, 3, 2, DRAW_MODE_COPY);
+    if (fb[20 * W + 20] || draw_get_clip_x0() != 3 ||
+        draw_get_clip_y0() != 3 || draw_get_clip_x1() != 6 ||
+        draw_get_clip_y1() != 6) {
+        FAIL("disjoint tile wrote pixels or lost viewport"); return;
+    }
+    PASS();
+}
+
+static void test_clipboard_capture_clears_padding(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const uint8_t old[9] = {9,9,9,9,9,9,9,9,9};
+    static const uint8_t expected[9] = {0,0,0,0,1,2,0,3,4};
+    TEST("clipboard capture clears offscreen padding on reuse");
+    init_fixture(&s, &ctx);
+    fb[0] = 1; fb[1] = 2; fb[W] = 3; fb[W + 1] = 4;
+    if (!rip_clipboard_store_pixels(&s, old, 3, 3) ||
+        !rip_clipboard_capture(&s, -1, -1, 3, 3) ||
+        memcmp(s.clipboard.data, expected, sizeof(expected))) {
+        FAIL("offscreen cells retained bytes from the old capture"); return;
+    }
+    /* The Level 2 extension must use the same capture contract. */
+    (void)rip_clipboard_store_pixels(&s, old, 3, 3);
+    {
+        const int16_t params[5] = {1, -1, -1, 3, 3};
+        ripscrip2_execute(&s.rip2_state, &s, &ctx, RIP2_CMD_CLIPBOARD,
+                         "", 0, params, 5);
+    }
+    if (memcmp(s.clipboard.data, expected, sizeof(expected))) {
+        FAIL("Level 2 capture retained old padding"); return;
+    }
+    if (!rip_clipboard_capture(&s, W, H, 3, 3)) {
+        FAIL("offscreen capture failed"); return;
+    }
+    for (int i = 0; i < 9; i++) {
+        if (s.clipboard.data[i]) { FAIL("offscreen capture was not blank"); return; }
+    }
+    PASS();
+}
+
+static void test_clipboard_rejects_unrepresentable_dimensions(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const uint8_t pixels[32768] = {7};
+    TEST("clipboard rejects dimensions its metadata cannot represent");
+    init_fixture(&s, &ctx);
+    if (!rip_clipboard_store_pixels(&s, pixels, 1, 1) ||
+        rip_clipboard_store_pixels(&s, pixels, 32768, 1) ||
+        rip_clipboard_store_pixels(&s, pixels, 1, 32768) ||
+        !s.clipboard.valid || s.clipboard.width != 1 ||
+        s.clipboard.height != 1 || s.clipboard.data[0] != 7) {
+        FAIL("invalid dimensions were accepted or destroyed the old image"); return;
+    }
+    PASS();
+}
+
+static void test_scaled_port_copy_trims_source(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const uint8_t expected[8] = {5,5,5,5,6,6,6,6};
+    TEST("scaled port copy trims source but retains destination extent");
+    init_fixture(&s, &ctx);
+    memset(fb, 0xA7, sizeof(fb));
+    fb[638] = 5; fb[639] = 6;
+    /* Exclusive source (638,0)..(642,1), destination (10,10)..(18,11).
+     * The driver shrinks the source to two pixels, then stretches to eight. */
+    feed_script(&s, &ctx, "!|2C" "0HQ00HU01" "00A0A0I0B" "000000|");
+    if (memcmp(&fb[11 * W + 10], expected, sizeof(expected)) ||
+        fb[11 * W + 9] != 0xA7 || fb[11 * W + 18] != 0xA7) {
+        FAIL("scaled copy exposed scratch bytes or changed its extent"); return;
+    }
+    PASS();
+}
+
+/* Evaluate the binary driver's ROP3 truth table (pattern bit = 0).
+ * This independently derives expected values for the indexed renderer. */
+static uint8_t image_rop_expected(int mode, uint8_t source, uint8_t dest) {
+    uint8_t truth = (uint8_t)(image_rop_fixtures[mode] >> 16);
+    uint8_t result = 0;
+    for (int bit = 0; bit < 8; bit++) {
+        unsigned index = (((source >> bit) & 1u) << 1) | ((dest >> bit) & 1u);
+        result |= (uint8_t)(((truth >> index) & 1u) << bit);
+    }
+    return result;
+}
+
+static void test_image_blit_driver_rops(void) {
+    rip_state_t s; comp_context_t ctx;
+    static const uint8_t source[4] = {0x12, 0x34, 0x56, 0x78};
+    TEST("native/scaled image ROPs match driver truth tables");
+    init_fixture(&s, &ctx);
+    for (int mode = 0; mode < 6; mode++) {
+        for (int scaled = 0; scaled < 2; scaled++) {
+            int size = scaled ? 4 : 2;
+            memset(fb, 0xA5, sizeof(fb));
+            s.write_mode = DRAW_MODE_XOR;
+            draw_set_color(0x39);
+            draw_set_clip(11, 10, 12, 12);
+            rip_blit_pixels(&s, 10, 10, source, 2, 2,
+                            (int16_t)size, (int16_t)size, (uint8_t)mode);
+            for (int y = 9; y <= 14; y++) {
+                for (int x = 9; x <= 14; x++) {
+                    uint8_t expected = 0xA5;
+                    if (x >= 11 && x <= 12 && y >= 10 && y <= 12 &&
+                        x < 10 + size && y < 10 + size) {
+                        int index = ((y - 10) * 2 / size) * 2 + (x - 10) * 2 / size;
+                        expected = image_rop_expected(mode, source[index], 0xA5);
+                    }
+                    if (fb[y * W + x] != expected) {
+                        FAIL("native/scaled image changed wrong operand or escaped clip"); return;
+                    }
+                }
+            }
+            if (draw_get_color() != 0x39) { FAIL("image blit lost color"); return; }
+            draw_reset_clip(); draw_set_color(3); draw_pixel(0, 0);
+            if (fb[0] != (0xA5 ^ 3)) { FAIL("image blit lost drawing mode"); return; }
+        }
+    }
+    PASS();
+}
+
+static void test_icon_and_clipboard_not_source(void) {
+    rip_state_t s; comp_context_t ctx;
+    static uint8_t source[14] = {1,2,3,4,5,6,7,8,9,10,11,12,13,14};
+    TEST("wire icon and clipboard NOT invert source pixels");
+    init_fixture(&s, &ctx);
+    if (!rip_icon_cache_pixels(&s.icon_state, "ROP", 3, source, 2, 7) ||
+        !rip_clipboard_store_pixels(&s, source, 2, 7)) {
+        FAIL("asset setup failed"); return;
+    }
+    memset(fb, 0xA5, sizeof(fb));
+    feed_script(&s, &ctx, "!|1I000004000ROP|1I040004010ROP|1P0800040|");
+    for (int y = 0; y < 8; y++) {
+        for (int x = 0; x < 2; x++) {
+            /* Native GDI's 7->8 shortcut repeats the final sample. */
+            uint8_t scaled = image_rop_expected(4, source[(y < 7 ? y : 6) * 2 + x], 0xA5);
+            uint8_t native = y < 7 ? image_rop_expected(4, source[y * 2 + x], 0xA5) : 0xA5;
+            if (fb[y * W + x] != native || fb[y * W + 4 + x] != scaled ||
+                fb[y * W + 8 + x] != native) {
+                FAIL("LOAD_ICON or PUT_IMAGE inverted the destination"); return;
+            }
+        }
+    }
+    draw_set_clip(10, 10, 12, 12);
+    rip_blit_pixels_tiled(&s, 9, 9, 14, 14, source, 2, 7, DRAW_MODE_NOT);
+    if (fb[10 * W + 10] != image_rop_expected(4, source[3], 0xA5) ||
+        fb[9 * W + 9] != 0xA5) { FAIL("tiled NOT differs"); return; }
+    PASS();
+}
+
+static void test_port_copy_not_source(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("wire port copies invert source in native and scaled paths");
+    init_fixture(&s, &ctx);
+    memset(fb, 0xA5, sizeof(fb));
+    fb[0] = 0x12; fb[1] = 0x34;
+    /* Native 2x1, then scaled 4x1 copy, followed by Level 2 clipboard. */
+    feed_script(&s, &ctx, "!|2C" "000000201" "00A000C01" "400000|"
+                          "2C" "000000201" "00K000O01" "400000|");
+    if (fb[10] != 0xED || fb[11] != 0xCB || fb[20] != 0xED ||
+        fb[21] != 0xED || fb[22] != 0xCB || fb[23] != 0xCB) {
+        FAIL("port copy inverted destination or scaled incorrectly"); return;
+    }
+    (void)rip_clipboard_capture(&s, 0, 0, 2, 1);
+    {
+        const int16_t params[4] = {2, 30, 0, 4};
+        ripscrip2_execute(&s.rip2_state, &s, &ctx, RIP2_CMD_CLIPBOARD, "", 0, params, 4);
+    }
+    if (fb[30] != 0xED || fb[31] != 0xCB) { FAIL("Level 2 paste differs"); return; }
+    PASS();
+}
+
+static void test_port_copy_driver_rectangles(void) {
+    static uint8_t original[W * H], expected[W * H];
+    static const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    rip_state_t s; comp_context_t ctx;
+    TEST("wire port copies match 50 driver rectangles, five ROPs and invalid mode");
+    init_fixture(&s, &ctx);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+        original[y * W + x] = (uint8_t)(x * 13 + y * 29);
+    for (size_t f = 0; f < sizeof(port_copy_fixtures) / sizeof(port_copy_fixtures[0]); f++) {
+        const int16_t *p = port_copy_fixtures[f].port;
+        const int16_t *b = port_copy_fixtures[f].blit;
+        /* Create the two measured viewports on the wire before |2C. */
+        feed_script(&s, &ctx, p[0] ? "!|2P10A0K322I00000000|" : "!|2P100002S1Y00000000|");
+        if (s.ports[1].vp_x0 != p[0] || s.ports[1].vp_y0 != p[1] ||
+            s.ports[1].vp_x1 + 1 != p[2] || s.ports[1].vp_y1 + 1 != p[3]) {
+            FAIL("wire |2P did not reproduce driver port"); return;
+        }
+        for (int mode = 0; mode <= 5; mode++) {
+            char command[40] = "!|2C"; int n = 4;
+            memcpy(fb, original, sizeof(fb)); memcpy(expected, original, sizeof(expected));
+            for (int i = 0; i < 12; i++) {
+                int value = i == 10 ? mode : port_copy_fixtures[f].args[i];
+                int width = (i == 0 || i == 5 || i == 10) ? 1 : i == 11 ? 5 : 2;
+                for (int j = width - 1; j >= 0; j--) {
+                    command[n + j] = digits[value % 36]; value /= 36;
+                }
+                n += width;
+            }
+            command[n++] = '|'; command[n] = 0;
+            if (port_copy_fixtures[f].valid && mode <= 4) {
+                bool copy_samples = abs(b[2] - b[6]) <= 1 && abs(b[3] - b[7]) <= 1;
+                for (int y = 0; y < b[7]; y++) for (int x = 0; x < b[6]; x++) {
+                    int sx = b[0] + rip_gdi_sample((uint16_t)x, (uint16_t)b[2], (uint16_t)b[6], copy_samples);
+                    int sy = b[1] + rip_gdi_sample((uint16_t)y, (uint16_t)b[3], (uint16_t)b[7], copy_samples);
+                    int dest = (b[5] + y) * W + b[4] + x;
+                    expected[dest] = image_rop_expected(mode, original[sy * W + sx], original[dest]);
+                }
+            }
+            feed_script(&s, &ctx, command);
+            if (memcmp(fb, expected, sizeof(fb))) {
+                printf("fixture=%u mode=%d ", (unsigned)f, mode);
+                FAIL("copy pixels/extent differ from driver call"); return;
+            }
+        }
+    }
+    PASS();
+}
+
+static void test_port_copy_clip_and_overlap(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("port copies preserve active clip, overlapping samples and draw state");
+    init_fixture(&s, &ctx);
+    for (int mode = 0; mode <= 4; mode++) {
+        uint8_t before[16];
+        for (int x = 0; x < 16; x++) fb[x] = before[x] = (uint8_t)(x * 17);
+        s.write_mode = DRAW_MODE_OR; draw_set_write_mode(DRAW_MODE_OR); draw_set_color(73);
+        draw_set_clip(3, 0, 4, 0);
+        char command[] = "!|2C000000801002000A01000000|";
+        command[22] = (char)('0' + mode);
+        ripscrip2_execute(&s.rip2_state, &s, &ctx, RIP2_CMD_PORT_COPY,
+                          command + 4, 24, NULL, 0);
+        for (int x = 0; x < 16; x++) {
+            uint8_t expected = x >= 3 && x <= 4 ? image_rop_expected(mode, before[x - 2], before[x]) : before[x];
+            if (fb[x] != expected) { FAIL("overlap or viewport changed the sampled source"); return; }
+        }
+        if (draw_get_color() != 73 ||
+            draw_get_clip_x0() != 3 || draw_get_clip_x1() != 4) {
+            FAIL("copy leaked drawing state"); return;
+        }
+        uint8_t prior = fb[3];
+        draw_set_color(2); draw_pixel(3, 0);
+        if (fb[3] != (uint8_t)(prior | 2)) { FAIL("copy leaked write mode"); return; }
+    }
+    {
+        static uint8_t before[W * H];
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++)
+            fb[y * W + x] = before[y * W + x] = (uint8_t)(x * 13 + y * 29);
+        draw_set_clip(3, 3, 4, 4);
+        ripscrip2_execute(&s.rip2_state, &s, &ctx, RIP2_CMD_PORT_COPY,
+                          "000000707002020909000000", 24, NULL, 0);
+        for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) {
+            uint8_t expected = x >= 3 && x <= 4 && y >= 3 && y <= 4
+                ? before[(y - 2) * W + x - 2] : before[y * W + x];
+            if (fb[y * W + x] != expected) { FAIL("native copy escaped a clip edge"); return; }
+        }
+    }
+    PASS();
+}
+
+static void test_icon_capture_native_gdi_fixtures(void) {
+    static const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    TEST("wire icon capture matches native memory-DIB values");
+    for (size_t i = 0; i < sizeof(gdi_capture_fixtures) / sizeof(gdi_capture_fixtures[0]); i++) {
+        rip_state_t s; comp_context_t ctx;
+        uint8_t pixels[64]; char command[40];
+        int x = gdi_capture_fixtures[i].x, y = gdi_capture_fixtures[i].y;
+        int w = gdi_capture_fixtures[i].w, h = gdi_capture_fixtures[i].h;
+        int cw = gdi_capture_fixtures[i].cw, ch = gdi_capture_fixtures[i].ch;
+        if (x < 0 || y < 0) continue; /* signed helper cases are checked separately */
+        init_fixture(&s, &ctx);
+        memset(fb, 0xA5, sizeof(fb));
+        for (int k = 0; k < w * h; k++) pixels[k] = (uint8_t)(k * 11 + 7);
+        if (!rip_icon_cache_pixels(&s.icon_state, "GDI", 3, pixels, (uint16_t)w, (uint16_t)h)) {
+            FAIL("asset setup failed"); return;
+        }
+        y = (y * 7 + 7) / 8;
+        snprintf(command, sizeof(command), "!|1I%c%c%c%c0%d1%d0GDI|",
+                 digits[x / 36], digits[x % 36], digits[y / 36], digits[y % 36],
+                 gdi_capture_fixtures[i].mode, gdi_capture_fixtures[i].stretch);
+        feed_script(&s, &ctx, command);
+        if (!s.clipboard.valid || s.clipboard.width != cw || s.clipboard.height != ch ||
+            memcmp(s.clipboard.data, gdi_capture_fixtures[i].pixels, (size_t)cw * ch)) {
+            FAIL("clipboard dimensions, raster result or samples differ from native GDI"); return;
+        }
+    }
+    {
+        rip_state_t s; comp_context_t ctx;
+        init_fixture(&s, &ctx);
+        /* The directed fuzz seed must reach capture through the wire cache path. */
+        feed_script(&s, &ctx,
+            "!|c05|B00000A0A|1C000003060|1W0GDI|1I000001110GDI|1P0404040|");
+        if (!s.clipboard.valid || s.clipboard.width != 5 || s.clipboard.height != 10 ||
+            s.icon_state.request_count != 0 || s.clipboard.data[0] != 0) {
+            printf("valid=%d size=%dx%d requests=%d first=%d ", s.clipboard.valid,
+                   s.clipboard.width, s.clipboard.height, s.icon_state.request_count,
+                   s.clipboard.data ? s.clipboard.data[0] : -1);
+            FAIL("cached-icon fuzz seed did not reach screen capture"); return;
+        }
+    }
+    PASS();
+}
+
+static void test_gdi_sampling_maps(void) {
+    TEST("GDI sampler matches 1024 native size-pair hashes");
+    for (size_t i = 0; i < sizeof(gdi_axis_fixtures) / sizeof(gdi_axis_fixtures[0]); i++) {
+        uint32_t hash = 2166136261u;
+        for (uint16_t p = 0; p < gdi_axis_fixtures[i].dest; p++)
+            hash = (hash ^ rip_gdi_sample(p, gdi_axis_fixtures[i].source, gdi_axis_fixtures[i].dest,
+                    abs((int)gdi_axis_fixtures[i].source - gdi_axis_fixtures[i].dest) <= 1)) * 16777619u;
+        if (hash != gdi_axis_fixtures[i].hash) { FAIL("sample map differs from GDI"); return; }
+    }
+    PASS();
+}
+
+static void test_gdi_sampling_grids(void) {
+    rip_state_t s; comp_context_t ctx;
+    uint8_t source[64];
+    TEST("GDI blitter matches 360 native two-dimensional grids");
+    init_fixture(&s, &ctx);
+    for (int i = 0; i < 64; i++) source[i] = (uint8_t)i;
+    for (size_t i = 0; i < sizeof(gdi_grid_fixtures) / sizeof(gdi_grid_fixtures[0]); i++) {
+        int dw = gdi_grid_fixtures[i].dw, dh = gdi_grid_fixtures[i].dh;
+        uint32_t hash = 2166136261u;
+        memset(fb, 0xA5, sizeof(fb));
+        rip_blit_pixels_gdi(&s, 0, 0, source, gdi_grid_fixtures[i].w, gdi_grid_fixtures[i].h,
+                            (int16_t)dw, (int16_t)dh, DRAW_MODE_COPY);
+        for (int y = 0; y < dh; y++) for (int x = 0; x < dw; x++)
+            hash = (hash ^ fb[y * W + x]) * 16777619u;
+        if (hash != gdi_grid_fixtures[i].hash) { FAIL("2D sample map differs from GDI"); return; }
+    }
+    PASS();
+}
+
+static void test_icon_capture_signed_and_capacity(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("icon capture handles negative origins and rejects excess capacity");
+    init_fixture(&s, &ctx);
+    for (size_t i = 0; i < sizeof(gdi_capture_fixtures) / sizeof(gdi_capture_fixtures[0]); i++) {
+        uint8_t pixels[64];
+        rip_image_rect_t r = {gdi_capture_fixtures[i].x, gdi_capture_fixtures[i].y,
+                             gdi_capture_fixtures[i].w, gdi_capture_fixtures[i].h};
+        if (r.x >= 0) continue;
+        memset(fb, 0xA5, sizeof(fb));
+        for (int k = 0; k < r.width * r.height; k++) pixels[k] = (uint8_t)(k * 11 + 7);
+        rip_blit_pixels_gdi(&s, r.x, r.y, pixels, (uint16_t)r.width, (uint16_t)r.height,
+                            r.width, r.height, (uint8_t)gdi_capture_fixtures[i].mode);
+        if (!rip_clipboard_capture_icon(&s, &r) ||
+            memcmp(s.clipboard.data, gdi_capture_fixtures[i].pixels,
+                   (size_t)s.clipboard.width * s.clipboard.height)) {
+            FAIL("negative source capture differs from native GDI"); return;
+        }
+    }
+    {
+        uint8_t old[64];
+        size_t bytes = (size_t)s.clipboard.width * s.clipboard.height;
+        int16_t old_w = s.clipboard.width, old_h = s.clipboard.height;
+        const rip_image_rect_t oversized = {0, 0, 641, 401};
+        const rip_image_rect_t overflow = {0, 0, INT16_MAX, 1};
+        memcpy(old, s.clipboard.data, bytes);
+        if (rip_clipboard_capture_icon(&s, &oversized) || rip_clipboard_capture_icon(&s, &overflow) ||
+            s.clipboard.width != old_w || s.clipboard.height != old_h ||
+            memcmp(old, s.clipboard.data, bytes)) { FAIL("failed capture destroyed the previous image"); return; }
+    }
+    PASS();
+}
+
+static void test_icon_capture_full_frame(void) {
+    rip_state_t s; comp_context_t ctx;
+    const rip_image_rect_t rect = {0, 0, W, H};
+    TEST("full-frame capture fits expanded clipboard capacity");
+    init_fixture(&s, &ctx);
+    for (int y = 0; y < H; y++) for (int x = 0; x < W; x++) fb[y * W + x] = (uint8_t)(x ^ y);
+    if (!rip_clipboard_capture_icon(&s, &rect) || s.clipboard.width != W + 1 || s.clipboard.height != H + 1) {
+        FAIL("full-frame capture no longer fits"); return;
+    }
+    for (int y = 0; y <= H; y++) for (int x = 0; x <= W; x++) {
+        uint8_t expected = (uint8_t)((x < W ? x : W - 1) ^ (y < H ? y : H - 1));
+        if (s.clipboard.data[y * (W + 1) + x] != expected) { FAIL("expanded edge differs"); return; }
+    }
+    PASS();
+}
+
+static void test_icon_style_capture_bounds(void) {
+    static uint8_t pixels[4] = {0x11, 0x22, 0x33, 0x44};
+    TEST("icon-style capture uses the rendered rectangle and ROP result");
+    for (int mode = 0; mode < 4; mode++) {
+        rip_state_t s; comp_context_t ctx;
+        init_fixture(&s, &ctx); memset(fb, 0xA5, sizeof(fb));
+        (void)rip_icon_cache_pixels(&s.icon_state, "BOX", 3, pixels, 2, 2);
+        s.icon_style_active = true; s.icon_style_style = (uint16_t)mode;
+        s.icon_style_x0 = s.icon_style_y0 = 10;
+        s.icon_style_x1 = s.icon_style_y1 = 16;
+        feed_script(&s, &ctx, "!|1I000001100BOX|");
+        int extent = mode == 2 ? 2 : 7, origin = mode == 2 ? 12 : 10;
+        if (!s.clipboard.valid || s.clipboard.width != extent + 1 || s.clipboard.height != extent + 1) {
+            FAIL("capture retained source dimensions or ignored style bounds"); return;
+        }
+        for (int y = 0; y <= extent; y++) for (int x = 0; x <= extent; x++) {
+            int sx = origin + (x < extent ? x : extent - 1);
+            int sy = origin + (y < extent ? y : extent - 1);
+            if (s.clipboard.data[y * (extent + 1) + x] != draw_get_pixel((int16_t)sx, (int16_t)sy)) {
+                FAIL("capture did not contain the displayed ROP result"); return;
+            }
+        }
+    }
+    PASS();
 }
 
 static void test_preproc_gt_handling(void) {
@@ -160,18 +607,21 @@ static void test_port_text_justification_roundtrip(void) {
     rip_state_t s;
     comp_context_t ctx;
 
-    TEST("port switch preserves text justification");
+    TEST("style switch preserves text justification across ports");
     init_fixture(&s, &ctx);
     ripscrip2_execute(&s.rip2_state, &s, &ctx, RIP2_CMD_PORT_SWITCH,
                       "100", 3, NULL, 0);
+    feed_script(&s, &ctx, "!|2Y100|");
     s.font_hjust = 2;
     s.font_vjust = 3;
     ripscrip2_execute(&s.rip2_state, &s, &ctx, RIP2_CMD_PORT_SWITCH,
                       "000", 3, NULL, 0);
+    feed_script(&s, &ctx, "!|2Y000|");
     s.font_hjust = 0;
     s.font_vjust = 0;
     ripscrip2_execute(&s.rip2_state, &s, &ctx, RIP2_CMD_PORT_SWITCH,
                       "100", 3, NULL, 0);
+    feed_script(&s, &ctx, "!|2Y100|");
     if (s.font_hjust == 2 && s.font_vjust == 3)
         PASS();
     else
@@ -390,6 +840,261 @@ static void test_text_window_clamps_to_default(void) {
         FAIL("text window retained out-of-range coordinates");
 }
 
+static void test_hidden_text_window_preserves_graphics(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("w with zero coordinates and flags hides text for each standard font");
+    for (int font = 0; font < 5; ++font) {
+        char scene[] = "!|*|w0000000000|c0A|L00000100|#\r\n";
+        scene[14] = (char)('0' + font);
+        init_fixture(&s, &ctx);
+        feed_script(&s, &ctx, scene);
+        if (s.tw_active || !s.tw_hidden || draw_get_pixel(0, 0) != s.palette[10]) {
+            FAIL("hidden text window scrolled over a graphic at the origin"); return;
+        }
+        static uint8_t before[sizeof(fb)];
+        memcpy(before, fb, sizeof(fb));
+        feed_script(&s, &ctx, "ABC!\r\n!not a command\r\n");
+        if (memcmp(before, fb, sizeof(fb)) != 0) {
+            FAIL("hidden window rendered plain text"); return;
+        }
+        feed_script(&s, &ctx, "!|c0C|L00040104|#\r\n");
+        if (draw_get_pixel(0, 4) != s.palette[12]) {
+            FAIL("hidden window swallowed a subsequent graphics line"); return;
+        }
+        feed_script(&s, &ctx, "!|w0A0A1E1E10|\rA");
+        if (!s.tw_active || s.tw_hidden || s.tw_cur_x <= s.tw_x0) {
+            FAIL("a later standard window did not restore text"); return;
+        }
+        feed_script(&s, &ctx, "\r\n!|w0000000000|b05050F0F0F0F00000000|");
+        if (s.tw_hidden || !s.tw_active) {
+            FAIL("extended window did not restore text"); return;
+        }
+        feed_script(&s, &ctx, "w0000000000|*|");
+        if (s.tw_hidden || s.tw_active) {
+            FAIL("reset did not restore the default terminal"); return;
+        }
+    }
+    PASS();
+}
+
+static void test_hidden_text_window_retains_definition(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("w validates before hiding and reuses the same window on restore");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|w0A0A1E0U10|");
+    int16_t cursor_y = s.tw_cur_y + 5;
+    s.tw_cur_y = cursor_y;
+    feed_script(&s, &ctx, "w0000000005|"); /* illegal font */
+    if (!s.tw_active || s.tw_hidden || s.tw_cur_y != cursor_y) {
+        FAIL("invalid font changed a visible window"); return;
+    }
+    feed_script(&s, &ctx, "w0000000002|"); /* valid hide, font 2 */
+    if (!s.tw_hidden || s.tw_active || s.tw_cur_y != cursor_y ||
+        s.tw_font_size != 0 || !s.tw_wrap || s.tw_x1 != 50 || s.tw_y1 != 30) {
+        FAIL("hide replaced the existing window"); return;
+    }
+    feed_script(&s, &ctx, "w0A0A1E0U80|"); /* illegal flags */
+    if (!s.tw_hidden || s.tw_active) {
+        FAIL("invalid flags re-enabled a hidden window"); return;
+    }
+    feed_script(&s, &ctx, "w0A0A1E0U20|");
+    if (s.tw_hidden || !s.tw_active || s.tw_cur_y != cursor_y || s.tw_wrap) {
+        FAIL("restore lost the cursor or used flag 2 as wrap"); return;
+    }
+    feed_script(&s, &ctx, "w0A0A1E0U50|");
+    if (!s.tw_wrap || s.tw_cur_y != cursor_y) {
+        FAIL("flag 5 did not enable wrap on the same window"); return;
+    }
+    PASS();
+}
+
+static void test_standard_text_cells(void) {
+    /* RIPtel slot 69. Sort first, then clamp both corners to the
+     * selected grid. Stored pixel bounds in RIPlib are inclusive. */
+    const int cw[] = {8,7,8,7,16}, ch[] = {8,8,14,14,14};
+    const int right[] = {639,636,639,636,639}, bottom[] = {343,343,349,349,349};
+    rip_state_t s; comp_context_t ctx;
+    TEST("standard |w uses five cell sizes, sorted corners and grid limits");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    for (int font = 0; font < 5; ++font) {
+        char scene[] = "!|*|wZZZZ030700|\rA";
+        scene[14] = (char)('0' + font);
+        feed_script(&s, &ctx, scene);
+        if (!s.tw_cells || !s.tw_active || s.tw_hidden || s.tw_font_size != font ||
+            s.tw_x0 != 3*cw[font] || s.tw_x1 != right[font] || s.tw_y0 != 7*ch[font] ||
+            s.tw_y1 != bottom[font] || s.tw_cur_x != 4*cw[font] ||
+            s.tw_cur_y != 8*ch[font]) {
+            FAIL("incorrect text cell or cursor position"); return;
+        }
+        feed_script(&s, &ctx, "\n");
+        if (s.tw_cur_y != 8*ch[font] + (font < 2 ? 9 : 16)) {
+            FAIL("incorrect display row height"); return;
+        }
+        /* CP437 full blocks expose the exact device rectangle. Test
+         * both the final column and row, including the 7-wide fonts. */
+        char blocks[] = "!|*|w0408030710|\r\xDB\xDB\xDB\xDB";
+        blocks[14] = (char)('0' + font);
+        feed_script(&s, &ctx, blocks);
+        int top = 8*ch[font], height = font < 2 ? 18 : 32;
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                bool inside = y >= top && y < top + height &&
+                              x >= 3*cw[font] && x < 5*cw[font];
+                if ((fb[y*W+x] == s.palette[15]) != inside) {
+                    FAIL("text ink missed or exceeded a cell boundary"); return;
+                }
+            }
+        }
+        feed_script(&s, &ctx, "\r\n");
+    }
+    feed_script(&s, &ctx, "!|w0000ZZZZ02|");
+    if (!s.tw_cells || !s.tw_active || s.tw_x1 != 639 || s.tw_y1 != 349) {
+        FAIL("explicit full grid fell through to host ANSI"); return;
+    }
+    feed_script(&s, &ctx, "b05050F0F0F0000000000|"); /* zero height */
+    if (!s.tw_cells || s.tw_x0 || s.tw_y0 || s.tw_x1 != 639 || s.tw_y1 != 349) {
+        FAIL("rejected extended window damaged the active cell grid"); return;
+    }
+    feed_script(&s, &ctx, "b05050F0F0F0F00000000|");
+    if (s.tw_cells || !s.tw_active || s.tw_x0 != 5 || s.tw_x1 != 15) {
+        FAIL("standard cell mode changed extended window geometry"); return;
+    }
+    rip_session_reset(&s);
+    if (s.tw_use_cells && !s.tw_cells && !s.tw_active && !s.tw_flags) PASS();
+    else FAIL("session reset lost the option or retained a live definition");
+}
+
+static void test_standard_text_cursor(void) {
+    const int width[] = {8, 7, 8, 7, 16};
+    rip_state_t s; comp_context_t ctx;
+    TEST("|g and |H use zero-based, window-relative cells in all five fonts");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|");
+    for (int font = 0; font < 5; ++font) {
+        /* 10 columns by 4 rows, starting at column 3 and row 7. */
+        char scene[] = "w03070C0A10|g0201|";
+        int w = width[font], h = font < 2 ? 9 : 16, top = font < 2 ? 64 : 112;
+        scene[10] = (char)('0' + font);
+        feed_script(&s, &ctx, scene);
+        if (s.tw_cur_x != 5*w || s.tw_cur_y != top+h) {
+            FAIL("|g0201 missed the second row, third column"); return;
+        }
+        feed_script(&s, &ctx, "g0A04|");
+        if (s.tw_cur_x != 12*w || s.tw_cur_y != top+3*h) {
+            FAIL("one-past position escaped the window"); return;
+        }
+        feed_script(&s, &ctx, "H|gZZZZ|");
+        if (s.tw_cur_x != 12*w || s.tw_cur_y != top+3*h) {
+            FAIL("large coordinates did not clamp to the last cell"); return;
+        }
+        feed_script(&s, &ctx, "H|");
+        if (s.tw_cur_x != 3*w || s.tw_cur_y != top) {
+            FAIL("|H missed the origin"); return;
+        }
+    }
+    PASS();
+}
+
+static void test_standard_text_erase(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|> erases the inclusive row suffix, |e erases and homes the cell window");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    /* 10x4 short-font grid at (21,64), outside the graphics viewport.
+     * A patterned fill, XOR and a distinct background expose style leaks. */
+    feed_script(&s, &ctx, "!|w03070C0A11|k04|c0E|S0403|W01|v00000101|g0201|");
+    memset(fb, s.palette[7], sizeof(fb));
+    for (int whole = 0; whole <= 1; ++whole) {
+        feed_script(&s, &ctx, whole ? "e|" : ">|");
+        int left = whole ? 21 : 35, top = whole ? 64 : 73;
+        if (s.tw_cur_x != left || s.tw_cur_y != top ||
+            draw_get_clip_x1() != s.vp_x1 || draw_get_clip_y1() != s.vp_y1 ||
+            draw_get_color() != s.palette[14]) {
+            FAIL("erase changed the wrong cursor, pen or viewport"); return;
+        }
+        for (int y = 0; y < H; ++y) {
+            for (int x = 0; x < W; ++x) {
+                bool clear = x >= left && x < 91 && y >= top && y < (whole ? 100 : 82);
+                if (fb[y*W+x] != s.palette[clear ? 4 : 7]) {
+                    FAIL("wrong text erase color or bounds"); return;
+                }
+            }
+        }
+    }
+    PASS();
+}
+
+static void test_hidden_cell_commands(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("hidden |w ignores |g, |H, |e and |> without losing the saved cursor");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0000090312|g0201|w0000000000|");
+    memset(fb, s.palette[7], sizeof(fb));
+    feed_script(&s, &ctx, "g0402|H|e|>|w0000090312|");
+    if (s.tw_hidden || !s.tw_active || s.tw_cur_x != 16 || s.tw_cur_y != 16 ||
+        fb[0] != s.palette[7] || fb[16*W+16] != s.palette[7]) {
+        FAIL("hidden command changed the saved cursor or text pixels"); return;
+    }
+    PASS();
+}
+
+static void test_standard_text_flags(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("standard |w distinguishes fresh and repeated flags and preserves the cursor");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    for (int flags = 0; flags < 8; ++flags) {
+        char scene[] = "!|*|w0307040802|";
+        scene[13] = (char)('0' + flags);
+        feed_script(&s, &ctx, scene);
+        if (s.tw_wrap != (flags != 0) || s.tw_flags != (flags != 0)) {
+            FAIL("fresh window did not use the nonzero wrap test"); return;
+        }
+        s.tw_cur_x += 8;
+        feed_script(&s, &ctx, "w0000000004|");
+        if (!s.tw_hidden || s.tw_active) { FAIL("cell window did not hide"); return; }
+        feed_script(&s, &ctx, scene + 4);
+        if (s.tw_flags != flags || s.tw_wrap != (flags & 1) ||
+            s.tw_cur_x != 32 || s.tw_hidden || !s.tw_active) {
+            FAIL("repeated window flags or cursor changed"); return;
+        }
+        feed_script(&s, &ctx, "#\r\n");
+    }
+    PASS();
+}
+
+static void test_standard_text_edges(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("standard |w includes its final column and confines wrapping and scrolling");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0202030302|\rAAAA");
+    if (draw_get_pixel(19,34) != s.palette[15] || draw_get_pixel(27,34) != s.palette[15] ||
+        draw_get_pixel(35,34) || draw_get_pixel(19,50)) {
+        FAIL("unwrapped text escaped its two cells"); return;
+    }
+    feed_script(&s, &ctx, "\r\n!|*|w0202030312|\rAAA");
+    if (s.tw_cur_x != 24 || s.tw_cur_y != 48 ||
+        draw_get_pixel(27,34) != s.palette[15] || draw_get_pixel(19,50) != s.palette[15]) {
+        FAIL("wrap consumed a valid final column or used the wrong row"); return;
+    }
+    feed_script(&s, &ctx, "\r\n");
+    if (s.tw_cur_y != 48 || draw_get_pixel(19,34) != s.palette[15] ||
+        draw_get_pixel(27,34) == s.palette[15] || draw_get_pixel(19,50) == s.palette[15]) {
+        FAIL("scroll failed to keep the final row in bounds"); return;
+    }
+    feed_script(&s, &ctx, "!|*|w0000000014|\rA");
+    if (!s.tw_active || s.tw_hidden || draw_get_pixel(6,2) != s.palette[15]) {
+        FAIL("one-cell window lost the character on its right edge"); return;
+    }
+    PASS();
+}
+
 static void test_unsafe_file_query_does_not_queue_request(void) {
     rip_state_t s;
     comp_context_t ctx;
@@ -472,18 +1177,18 @@ static void test_scale_y_consistency_l0_l2(void) {
     rip_state_t s_p;
     comp_context_t ctx;
 
-    TEST("level-0 'v' and level-2 'P' agree on Y scaling");
+    TEST("level-0 'v' and shared '2P' use different bottom edge rules");
     /* Level 0 viewport: x0=0 y0=05 x1=02 y1=0A (EGA 2-digit) */
     init_fixture(&s_v, &ctx);
     feed_script(&s_v, &ctx, "!|v0005020A|");
     /* Level 2 port define: port=1, x0=00 y0=05 x1=02 y1=0A, flags=00 */
     init_fixture(&s_p, &ctx);
     feed_script(&s_p, &ctx, "!|2P10005020A00|");
-    if (s_v.vp_y0 == s_p.ports[1].vp_y0 &&
-        s_v.vp_y1 == s_p.ports[1].vp_y1)
+    if (s_v.vp_y0 == 5 && s_p.ports[1].vp_y0 == 5 &&
+        s_v.vp_y1 == 12 && s_p.ports[1].vp_y1 == 10)
         PASS();
     else
-        FAIL("scale_y diverges between Level 0 and Level 2");
+        FAIL("inclusive ceiling viewport or exclusive floor port changed");
 }
 
 static void test_bgi_fill_mapping(void) {
@@ -491,14 +1196,14 @@ static void test_bgi_fill_mapping(void) {
     int ok = 1;
     if (rip_bgi_fill_to_card(0)  != -1) ok = 0;  /* EMPTY */
     if (rip_bgi_fill_to_card(1)  !=  0) ok = 0;  /* SOLID */
-    if (rip_bgi_fill_to_card(2)  !=  4) ok = 0;  /* LINE → horizontal */
-    if (rip_bgi_fill_to_card(3)  !=  7) ok = 0;  /* LTSLASH */
-    if (rip_bgi_fill_to_card(4)  !=  3) ok = 0;  /* SLASH */
-    if (rip_bgi_fill_to_card(5)  !=  2) ok = 0;  /* BKSLASH */
-    if (rip_bgi_fill_to_card(7)  !=  6) ok = 0;  /* HATCH */
-    if (rip_bgi_fill_to_card(9)  !=  8) ok = 0;  /* INTERLEAVE */
-    if (rip_bgi_fill_to_card(10) !=  9) ok = 0;  /* WIDE_DOT */
-    if (rip_bgi_fill_to_card(11) != 10) ok = 0;  /* CLOSE_DOT */
+    if (rip_bgi_fill_to_card(2)  != 12) ok = 0;  /* LINE → horizontal */
+    if (rip_bgi_fill_to_card(3)  != 13) ok = 0;  /* LTSLASH */
+    if (rip_bgi_fill_to_card(4)  != 14) ok = 0;  /* SLASH */
+    if (rip_bgi_fill_to_card(5)  != 15) ok = 0;  /* BKSLASH */
+    if (rip_bgi_fill_to_card(7)  != 17) ok = 0;  /* HATCH */
+    if (rip_bgi_fill_to_card(9)  != 19) ok = 0;  /* INTERLEAVE */
+    if (rip_bgi_fill_to_card(10) != 20) ok = 0;  /* WIDE_DOT */
+    if (rip_bgi_fill_to_card(11) != 21) ok = 0;  /* CLOSE_DOT */
     if (rip_bgi_fill_to_card(12) != 11) ok = 0;  /* USER */
     if (ok) PASS(); else FAIL("BGI fill style maps to wrong pattern");
 }
@@ -543,6 +1248,297 @@ static void test_partial_esc_does_not_respond(void) {
         PASS();
     else
         FAIL("partial ESC sequence triggered probe response");
+}
+
+typedef struct {
+    uint8_t bytes[128];
+    size_t len;
+} ansi_capture_t;
+
+static void capture_ansi(void *user, uint8_t byte) {
+    ansi_capture_t *a = user;
+    if (a->len < sizeof(a->bytes)) a->bytes[a->len] = byte;
+    ++a->len;
+}
+
+static void test_esc_zero_probe(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("ESC[0! identifies immediately, including across input boundaries");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "\x1b[0");
+    if (tx_len) { FAIL("premature response"); return; }
+    rip_process(&s, &ctx, '!');
+    if (tx_len == 15 && !memcmp(tx_capture, "RIPSCRIP032001\n", 15)) PASS();
+    else FAIL("missing identification on ESC[0!");
+}
+
+static void test_esc_rip_off_on(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    ansi_capture_t a = {0};
+    const char raw[] = "!|c02|\r\x01|c03|\r\x02|c04|\r<<IF 0>>text<<ENDIF>>\x7f\x1b[2J";
+    TEST("ESC[1! bypasses hidden window, directives and introducers until ESC[2!");
+    init_fixture(&s, &ctx);
+    rip_set_ansi_handler(&s, capture_ansi, &a);
+    feed_script(&s, &ctx, "!|w0000000000|\r\x1b[1");
+    if (!s.tw_hidden || s.rip_disabled) { FAIL("hidden window setup"); return; }
+    rip_process(&s, &ctx, '!');
+    feed_script(&s, &ctx, raw);
+    feed_script(&s, &ctx, "\x1b[!\x1b[0!\x1b[1!\x1b[2");
+    if (!s.rip_disabled || s.draw_color != 15 || tx_len ||
+        a.len != sizeof(raw)-1 || memcmp(a.bytes, raw, sizeof(raw)-1)) {
+        FAIL("disabled RIP interpreted raw input, sent a reply or dropped bytes"); return;
+    }
+    feed_script(&s, &ctx, "!!|c05|\r");
+    if (!s.rip_disabled && s.tw_hidden && s.draw_color == 5 && a.len == sizeof(raw)-1) PASS();
+    else FAIL("resuming RIP lost the first command or changed the text window");
+}
+
+static void test_esc_false_prefixes(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    ansi_capture_t a = {0};
+    const char text[] = "\x1b[0m\x1b[1;34mA\x1b[2J\x1b[12!\r\x1b[?25l\x1b\x1b[10;1HZ";
+    TEST("ordinary ANSI and false RIP control prefixes remain byte exact");
+    init_fixture(&s, &ctx);
+    rip_set_ansi_handler(&s, capture_ansi, &a);
+    feed_script(&s, &ctx, text);
+    if (!s.rip_disabled && !tx_len && a.len == sizeof(text)-1 &&
+        !memcmp(a.bytes, text, sizeof(text)-1)) PASS();
+    else FAIL("ANSI bytes changed or a false control was consumed");
+}
+
+static void test_esc_text_window(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    ansi_capture_t a = {0};
+    const char ansi[] = "\x1b[1;32m\x1b[0m";
+    TEST("active |w renders false bang and ordinary text, excluding CSI");
+    init_fixture(&s, &ctx);
+    rip_set_ansi_handler(&s, capture_ansi, &a);
+    feed_script(&s, &ctx, "!|w0000502810|\r!HELLO\x1b[1;32mA\x1b[0m");
+    if (s.tw_active && s.tw_cur_x == 7*8 && a.len == sizeof(ansi)-1 &&
+        !memcmp(a.bytes, ansi, sizeof(ansi)-1)) PASS();
+    else FAIL("false bang or ANSI routed to the wrong destination");
+}
+
+static void test_cell_csi_cursor(void) {
+    rip_state_t s; comp_context_t ctx;
+    const char expected[] = "\x1b[2;3R\x1b[4;10R\x1b[1;11R\x1b[2;2R";
+    TEST("standalone |w handles one-based CSI, clamping and delayed wrap");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w03070C0A11|\r\x1b[2;");
+    if (s.tw_cur_x != 21 || s.tw_cur_y != 64 || tx_len) {
+        FAIL("incomplete CSI moved cursor"); return;
+    }
+    feed_script(&s, &ctx, "3H\x1b[6n\x1b[999;999f\x1b[6n");
+    feed_script(&s, &ctx, "\x1b[H0123456789\x1b[6nA\x1b[6n");
+    if (s.tw_cur_x == 28 && s.tw_cur_y == 73 &&
+        tx_len == sizeof(expected)-1 && !memcmp(tx_capture, expected, tx_len)) PASS();
+    else FAIL("wrong relative position or report on 10x4 short-font grid");
+}
+
+static void test_cell_csi_erase_hidden(void) {
+    rip_state_t s; comp_context_t ctx;
+    const char reports[] = "\x1b[0;0R\x1b[1;1R";
+    TEST("CSI 2J homes and clears the cell grid, hidden 6n reports 0;0");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w03070C0A11|k04|g0201|w0000000000|\r");
+    memset(fb, s.palette[7], sizeof(fb));
+    feed_script(&s, &ctx, "\x1b[H\x1b[2J\x1b[6n");
+    if (s.tw_cur_x != 35 || s.tw_cur_y != 73 || fb[64*W+21] != s.palette[7]) {
+        FAIL("hidden CSI altered cursor or pixels"); return;
+    }
+    feed_script(&s, &ctx, "\r!|w03070C0A11|\r\x1b[2J\x1b[6n");
+    if (s.tw_cur_x == 21 && s.tw_cur_y == 64 && fb[64*W+21] == s.palette[4] &&
+        fb[99*W+90] == s.palette[4] && fb[100*W+90] == s.palette[7] &&
+        tx_len == sizeof(reports)-1 && !memcmp(tx_capture, reports, tx_len)) PASS();
+    else FAIL("CSI erase exceeded its window, used the wrong background or failed to home");
+}
+
+static void test_cell_ansi_motion(void) {
+    rip_state_t s; comp_context_t ctx;
+    const char reports[] = "\x1b[0n\x1b[1;5R\x1b[2;6R\x1b[2;5R\x1b[4;1R"
+                           "\x1b[2;5R\x1b[1;10R\x1b[2;1R\x1b[1;3R\x1b[3;1R";
+    TEST("cell ANSI moves, explicit zeros, save/restore and status reports");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w03070C0A11|\r\x1b[2;5H\x1b[5n\x1b[s");
+    feed_script(&s, &ctx, "\x1b[A\x1b[6n\x1b[B\x1b[C\x1b[6n\x1b[D\x1b[0A\x1b[0C\x1b[6n");
+    feed_script(&s, &ctx, "\x1b[32767B\x1b[99D\x1b[6n\x1b[u\x1b[6n");
+    feed_script(&s, &ctx, "\x1b[99A\x1b[99C\x1b" "7\x1b[H\x1b" "8\x1b[6n");
+    feed_script(&s, &ctx, "\x1b[2H\x1b[6n\x1b[;3H\x1b[E\x1b[F\x1b[3G\x1b[4d\x1b[6n");
+    feed_script(&s, &ctx, "\x1b[3;H\x1b[6n");
+    if (tx_len == sizeof(reports)-1 && !memcmp(tx_capture, reports, tx_len)) PASS();
+    else FAIL("unexpected cell cursor report");
+}
+
+static void test_cell_ansi_sgr(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("cell SGR paints CP437 text and spaces without changing graphics state");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0000090312|k03|c0E|S0403|W01|v00000101|\r");
+    memset(fb, s.palette[6], sizeof(fb));
+    feed_script(&s, &ctx, "\x1b[31;44;1mA \x1b[7mA\x1b[27;22;8mA\x1b[0mA");
+    const int fg[] = {12,1,1,1,7}, bg[] = {1,1,12,1,0};
+    for (int i = 0; i < 5; ++i) {
+        if (fb[2*W + 8*i + 3] != s.palette[fg[i]] || fb[8*i] != s.palette[bg[i]]) {
+            FAIL("wrong ANSI color, transparency, reverse or conceal"); return;
+        }
+    }
+    if (s.draw_color == 14 && s.back_color == 3 && draw_get_color() == s.palette[14] &&
+        s.tw_cur_x == 40 && draw_get_clip_x1() == s.vp_x1 && draw_get_clip_y1() == s.vp_y1)
+        PASS();
+    else FAIL("SGR affected graphics state");
+}
+
+static void test_cell_ansi_erase(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("cell ANSI erases only the requested part of a displaced grid");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w03070C0A11|k04|v00000101|\r\x1b[42m");
+    const char *commands[] = {"\x1b[K","\x1b[1K","\x1b[2K","\x1b[J","\x1b[1J","\x1b[2J"};
+    for (int i = 0; i < 6; ++i) {
+        memset(fb, s.palette[7], sizeof(fb));
+        feed_script(&s, &ctx, "\x1b[2;3H");
+        feed_script(&s, &ctx, commands[i]);
+        if (s.tw_cur_x != (i == 5 ? 21 : 35) || s.tw_cur_y != (i == 5 ? 64 : 73)) {
+            FAIL("wrong cursor after ANSI erase"); return;
+        }
+        for (int y=0; y<H; ++y) for (int x=0; x<W; ++x) {
+            bool line = y >= 73 && y < 82;
+            bool inside = y >= 64 && y < 100 && x >= 21 && x < 91;
+            bool suffix = (line && x >= 35) || (i >= 3 && y >= 82);
+            bool prefix = (line && x < 42) || (i >= 3 && y < 73);
+            bool erase = inside && (i%3 == 0 ? suffix : i%3 == 1 ? prefix : i == 5 || line);
+            if (fb[y*W+x] != s.palette[erase ? 2 : 7]) {
+                FAIL("ANSI erase background or bounds"); return;
+            }
+        }
+    }
+    PASS();
+}
+
+static void test_cell_ansi_scroll(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("cell ANSI scrolls at the last row and preserves the graphics viewport");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w03070C0A11|v00000101|\r\x1b[41m\x1b[4;6H");
+    memset(fb, s.palette[5], sizeof(fb));
+    for (int r=0; r<4; ++r)
+        for (int y=64+9*r; y<73+9*r; ++y) memset(fb+y*W+21, s.palette[r], 70);
+    feed_script(&s, &ctx, "\n");
+    for (int r=0; r<4; ++r) {
+        if (fb[(64+9*r)*W+21] != s.palette[r+1] || fb[(72+9*r)*W+90] != s.palette[r+1]) {
+            FAIL("bad scroll rows or exposed strip"); return;
+        }
+    }
+    if (s.tw_cur_x == 56 && s.tw_cur_y == 91 && fb[64*W+20] == s.palette[5] &&
+        fb[100*W+90] == s.palette[5] && draw_get_clip_x1() == s.vp_x1) PASS();
+    else FAIL("scroll moved cursor or altered surrounding graphics");
+}
+
+static void test_cell_ansi_tab_and_wrap(void) {
+    rip_state_t s; comp_context_t ctx;
+    const char reports[] = "\x1b[1;1R\x1b[1;9R\x1b[1;10R\x1b[1;10R"
+                           "\x1b[4;11R\x1b[4;2R";
+    TEST("cell ANSI tab stops, left boundary and saved deferred wrap");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w03070C0A11|\r\x1b[44m");
+    memset(fb, s.palette[6], sizeof(fb));
+    feed_script(&s, &ctx, "\b\x1b[D\x1b[A\x1b[6n\x1b[C\t\x1b[6n\t\x1b[6n\t\x1b[6n");
+    if (fb[64*W+28] != s.palette[6]) { FAIL("TAB wrote a background"); return; }
+    feed_script(&s, &ctx, "\x1b[4;10HX\x1b[s\x1b[H\x1b[u\x1b[6nY\x1b[6n");
+    if (tx_len == sizeof(reports)-1 && !memcmp(tx_capture, reports, tx_len)) PASS();
+    else FAIL("TAB advanced too far or deferred wrap was lost");
+}
+
+static void test_cell_ansi_scroll_commands(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("cell ANSI S/T scrolls only the grid and clamps oversized requests");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0000090312|\r\x1b[2;5H\x1b[44m");
+    memset(fb, s.palette[4], sizeof(fb));
+    feed_script(&s, &ctx, "\x1b[2S");
+    if (fb[31*W] != s.palette[4] || fb[32*W] != s.palette[1]) {
+        FAIL("two-row scroll up"); return;
+    }
+    feed_script(&s, &ctx, "\x1b[42m\x1b[T");
+    if (fb[0] != s.palette[2] || fb[16*W] != s.palette[4] || fb[48*W] != s.palette[1]) {
+        FAIL("one-row scroll down"); return;
+    }
+    feed_script(&s, &ctx, "\x1b[32767S");
+    if (fb[63*W+79] == s.palette[2] && fb[64*W] == s.palette[4] &&
+        fb[80] == s.palette[4] && s.tw_cur_x == 32 && s.tw_cur_y == 16) PASS();
+    else FAIL("oversized scroll exceeded the window or moved cursor");
+}
+
+static void test_cell_ansi_style_lifecycle(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("cell ANSI style survives hide, rejects malformed SGR and resets with a new grid");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    memset(fb, s.palette[6], sizeof(fb));
+    feed_script(&s, &ctx, "!|w0000090312|\r\x1b[91;107m\x1b[2;3H\x1b[s");
+    feed_script(&s, &ctx, "\r!|w0000000000|\r\x1b[42m\x1b[H\x1b[s\r!|w0000090312|\r\x1b[u");
+    feed_script(&s, &ctx, "\x1b[0;9999999m\x1b[?42m\x1b[38;2;0;0;0m");
+    feed_script(&s, &ctx, "\x1b[0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0;0mA");
+    if (fb[16*W+16] != s.palette[15] || fb[18*W+19] != s.palette[12]) {
+        FAIL("invalid SGR or hidden state affected bright ink/paper"); return;
+    }
+    feed_script(&s, &ctx, "\r!|w0101090312|\r\x1b[u ");
+    if (s.tw_cur_x != 16 || s.tw_cur_y != 16 || fb[16*W+8] != s.palette[6]) {
+        FAIL("new window inherited a saved cursor or style"); return;
+    }
+    feed_script(&s, &ctx, "\x1b[41m\x1b[s\x1b[3;");
+    rip_session_reset(&s);
+    feed_script(&s, &ctx, "!|w0202090312|\r\x1b[u ");
+    if (s.tw_cur_x == 24 && s.tw_cur_y == 32 && fb[32*W+16] == s.palette[6]) PASS();
+    else FAIL("session reset retained ANSI state");
+}
+
+static void test_cell_csi_boundaries(void) {
+    rip_state_t s; comp_context_t ctx;
+    ansi_capture_t a = {0};
+    const char raw[] = "\x1b[H\x1b[3;4f\x1b[2J\x1b[6n\x1b[5n\x1b[31;1m\x1b[A\x1b" "7\x1b" "8";
+    TEST("CSI rejects malformed parameters and defers to the host ANSI handler");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|w01010C0A11|\r\x1b[6n");
+    if (tx_len) { FAIL("legacy window answered position query"); return; }
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "\r!|w0000090312|g0201|\r");
+    feed_script(&s, &ctx, "\x1b[?6n\x1b[?1;1H\x1b[1;2;3H\x1b[1;999999999999999f");
+    feed_script(&s, &ctx, "\x1b[65542n\x1b[1;\x1b[?6n");
+    if (s.tw_cur_x != 16 || s.tw_cur_y != 16 || tx_len) {
+        FAIL("private, truncated or overflowing CSI executed"); return;
+    }
+    rip_set_ansi_handler(&s, capture_ansi, &a);
+    feed_script(&s, &ctx, raw);
+    if (s.tw_cur_x == 16 && s.tw_cur_y == 16 && !tx_len &&
+        a.len == sizeof(raw)-1 && !memcmp(a.bytes, raw, a.len)) PASS();
+    else FAIL("standalone CSI interfered with the host handler");
+}
+
+static void test_esc_session_reset(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    ansi_capture_t a = {0};
+    TEST("session reset drops disabled mode and an incomplete prefix");
+    init_fixture(&s, &ctx);
+    rip_set_ansi_handler(&s, capture_ansi, &a);
+    feed_script(&s, &ctx, "\x1b[1!\x1b[2");
+    rip_session_reset(&s);
+    feed_script(&s, &ctx, "!|c06|\rZ");
+    if (!s.rip_disabled && s.draw_color == 6 && a.len == 1 && a.bytes[0] == 'Z') PASS();
+    else FAIL("mode, pending escape or ANSI handler wrong after reset");
 }
 
 static void test_comment_skipped(void) {
@@ -750,7 +1746,7 @@ static void test_l1_mouse_region_define(void) {
      * mega2, XY x4, mega1, mega1, mega2, mega3, and the 1.54 spec names them
      * 'invertable' and 'resetafter'.  RIPlib read them as one 2-digit hotkey
      * and took its flag bits from the reserved column at p[12].  RIP_MOUSE
-     * carries no hotkey field at all.  This header shape matches the corpus
+     * uses zero reserved digits here.  This header shape matches the corpus
      * exactly (e.g. FONTS.RIP: "00VJAAWNBA1000000"). */
     feed_script(&s, &ctx, "!|1M010A0A1E0U1000000HELLO|");
     if (s.num_mouse_regions == 1 &&
@@ -1100,13 +2096,57 @@ static void test_l1_clipboard_get_put_roundtrip(void) {
         FAIL("1P did not paste clipboard pixels");
 }
 
+static void test_l1_cursor_selector(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1c accepts 9 and rejects 10 and 257 before byte narrowing");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1c090000|");
+    if (s.mouse_cursor_id != 9) { FAIL("1c rejected cursor 9"); return; }
+    feed_script(&s, &ctx, "1c0A0000|");
+    if (s.mouse_cursor_id != 9) { FAIL("1c accepted cursor 10"); return; }
+    feed_script(&s, &ctx, "1c750000|");
+    if (s.mouse_cursor_id != 9) { FAIL("1c aliased 257 to 1"); return; }
+    PASS();
+}
+
+static void test_l1_text_block_selectors(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    rip_text_block_t before;
+    TEST("1T records column and article, rejecting either selector >= 36");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1T285CHC7031|");
+    if (!s.text_block.active || s.text_block.column != 3 || s.text_block.article != 1 ||
+        s.text_block.x0 != 80 || s.text_block.y0 != 219 ||
+        s.text_block.x1 != 624 || s.text_block.y1 != 288) {
+        FAIL("1T did not record the requested block"); return;
+    }
+    memcpy(&before, &s.text_block, sizeof(before));
+    /* In base 64 the digit 'a' is 36. Each invalid selector must leave
+     * the previous block intact, including its bounds and current line. */
+    feed_script(&s, &ctx, "J1S|1T00001414a1|");
+    if (memcmp(&before, &s.text_block, sizeof(before))) {
+        FAIL("1T changed the block for column 36"); return;
+    }
+    feed_script(&s, &ctx, "1T000014141a|");
+    if (memcmp(&before, &s.text_block, sizeof(before))) {
+        FAIL("1T changed the block for article 36"); return;
+    }
+    feed_script(&s, &ctx, "1e000014142300000000000000|");
+    if (s.text_block.column != 2 || s.text_block.article != 3) {
+        FAIL("1e inherited stale selectors from 1T"); return;
+    }
+    PASS();
+}
+
 static void test_l1_text_block_lifecycle(void) {
     rip_state_t s;
     comp_context_t ctx;
 
     TEST("1T begins, 1E ends text block");
     init_fixture(&s, &ctx);
-    /* 1T: x0=00 y0=00 x1=14(40) y1=14(40) res=00.  Total 10 chars. */
+    /* 1T: x0=00 y0=00 x1=14(40) y1=14(40) column=0 article=0. */
     feed_script(&s, &ctx, "!|1T0000141400|");
     if (!s.text_block.active) { FAIL("1T did not activate block"); return; }
     feed_script(&s, &ctx, "!|1E|");
@@ -1192,6 +2232,103 @@ static void test_l1_audio_off_sentinel(void) {
         FAIL("1w treated $OFF$ as a filename");
 }
 
+static void test_style_driver_matrix(void) {
+    rip_state_t s; comp_context_t ctx;
+    const char digits[] = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+    TEST("128 native style selection/protection cases survive port switches");
+    init_fixture(&s, &ctx);
+    for (size_t i = 0; i < sizeof(style_cases)/sizeof(style_cases[0]); ++i) {
+        char select[] = "!|2Y000|";
+        rip_session_reset(&s);
+        feed_script(&s, &ctx, "!|c02|k03|W01|S0104|2Y700|c05|k06|W02|S0109|"
+                              "2YZ00|c0A|k0B|W03|S010C|");
+        select[4] = digits[style_cases[i].active];
+        feed_script(&s, &ctx, select);
+        select[4] = digits[style_cases[i].dest];
+        select[6] = digits[style_cases[i].flags];
+        feed_script(&s, &ctx, select);
+        feed_script(&s, &ctx, "!|2s100|2s000|");
+        if (s.rip2_state.cur_style_slot != style_cases[i].dest ||
+            s.rip2_state.protected_style != style_cases[i].protected_mask ||
+            s.draw_color != style_cases[i].color || s.back_color != style_cases[i].back ||
+            s.write_mode != style_cases[i].mode || s.fill_color != style_cases[i].fill) {
+            printf("case %zu: ", i); FAIL("native style contract differs"); return;
+        }
+    }
+    PASS();
+}
+
+static void test_style_port_independence(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("styles preserve port position and port changes preserve styles");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|c05|W01|m0A0E|2Y100|");
+    if (s.draw_x != 10 || s.draw_y != 16 || s.draw_color != 15 || s.write_mode != 0) {
+        FAIL("new style did not default independently of cursor"); return;
+    }
+    feed_script(&s, &ctx, "!|c03|2P100000A0A00020000|");
+    if (s.draw_color != 3 || s.draw_x != 0 || s.draw_y != 0) {
+        FAIL("port activation changed style or inherited cursor"); return;
+    }
+    feed_script(&s, &ctx, "!|2Y000|2s000|");
+    if (s.draw_color != 5 || s.write_mode != 1 || s.draw_x != 10 || s.draw_y != 16) {
+        FAIL("independent style/cursor restoration failed"); return;
+    }
+    feed_script(&s, &ctx, "!|2Y100|2Y101|c09|2s100|2p1100|");
+    if (s.draw_color != 3 || s.rip2_state.cur_style_slot != 1) {
+        FAIL("protection or port recreation lost selected style"); return;
+    }
+    feed_script(&s, &ctx, "!|2Y001|c07|");
+    if (s.draw_color != 7 || (s.rip2_state.protected_style & 1)) {
+        FAIL("style zero incorrectly protected"); return;
+    }
+    PASS();
+}
+
+static void test_style_attributes_and_reset(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("style snapshots restore patterns/fonts and reset honors protection");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|2Y100|c05|k03|s737373737373737309|=041BEO03|N00|");
+    s.font_id = 3; s.font_size = 4; s.font_dir = 1;
+    s.font_hjust = 2; s.font_vjust = 3; s.font_attrib = 5;
+    s.font_ext_id = 6; s.font_ext_attr = 7; s.font_ext_size = 1234;
+    s.char_spacing = 150;
+    feed_script(&s, &ctx, "!|2Y200|c0C|k04|s000000000000000002|2Y100|");
+    if (s.draw_color != 5 || s.back_color != 3 || s.fill_color != 9 || s.fill_pattern != 12 ||
+        s.line_pattern != 0x000F || s.line_thick != 3 || s.filled_borders_enabled ||
+        s.font_id != 3 || s.font_size != 4 || s.font_dir != 1 || s.font_hjust != 2 ||
+        s.font_vjust != 3 || s.font_attrib != 5 || s.font_ext_id != 6 ||
+        s.font_ext_attr != 7 || s.font_ext_size != 1234 || s.char_spacing != 150) {
+        FAIL("style attributes failed to round-trip"); return;
+    }
+    /* A restored all-on user pattern must not retain slot 2's all-off bits. */
+    feed_script(&s, &ctx, "!|B00000707|");
+    if (draw_get_pixel(2, 2) != s.palette[9]) {
+        FAIL("restored custom fill was not applied to the renderer"); return;
+    }
+    feed_script(&s, &ctx, "!|2Y101|*|2Y200|");
+    if (s.draw_color != 15 || s.font_size != 1 || s.char_spacing != 0) {
+        FAIL("reset resurrected an unprotected style"); return;
+    }
+    feed_script(&s, &ctx, "!|2Y100|");
+    if (s.draw_color != 5 || s.font_ext_size != 1234 || s.char_spacing != 150 ||
+        !s.filled_borders_enabled || !(s.rip2_state.protected_style & 2)) {
+        FAIL("reset lost a protected style"); return;
+    }
+    rip_session_reset(&s);
+    feed_script(&s, &ctx, "!|2Y100|");
+    if (s.draw_color != 15 || s.rip2_state.protected_style || s.char_spacing ||
+        s.font_ext_size || s.user_fill_pattern[0] != 255) {
+        FAIL("disconnect retained old styles"); return;
+    }
+    feed_script(&s, &ctx, "!|c06|2Y20|J1S|2Ya00|");
+    if (s.draw_color != 6 || s.rip2_state.cur_style_slot != 1) {
+        FAIL("truncated or out-of-range style changed selection"); return;
+    }
+    PASS();
+}
+
 static void test_slot_protection_round_trip(void) {
     rip_state_t s;
     comp_context_t ctx;
@@ -1267,17 +2404,243 @@ static void test_query_unknown_variable_is_silent(void) {
     TEST("|1<ESC> says nothing for a variable it does not implement");
     init_fixture(&s, &ctx);
     tx_reset();
-    /* $DTW$, $COMPAT$ and $SBAROFF$ are CAPABILITY queries -- the driver
-     * carries "DTW", "COMPAT" and "SBAROFF" as known strings and answers
-     * them from its own state.  RIPlib implements none of them.
-     *
-     * It used to ask the HOST to put up an input form for any name it did
-     * not recognise.  With the offset bug that never fired; correcting the
-     * offset fired it eighty times across eleven corpus scenes.  A terminal
-     * does not interrupt the user to ask what DTW should be. */
-    feed_script(&s, &ctx, "!|1\x1b" "0000$DTW$|\r\n");
+    /* An unsupported host UI command must not request user input.
+     * $DTW$ is now implemented as a silent window-state change. */
+    feed_script(&s, &ctx, "!|1\x1b" "0000$SBAROFF$|\r\n");
+
     if (tx_len == 0) PASS();
     else FAIL("|1<ESC> prompted the host for an unimplemented capability");
+}
+
+static void test_rip_line_terminators(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("cell mode consumes only the optional LF belonging to a RIP line");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0000090312|#\r\n");
+    static const char *const endings[] = {"|#\r\n", "|\r\n", "\r\n", "|#\r", "|#\n", "|!\r\n"};
+    for (unsigned i = 0; i < sizeof(endings)/sizeof(*endings); ++i) {
+        feed_script(&s, &ctx, "\x01|g0301");
+        feed_script(&s, &ctx, endings[i]);
+        if (s.tw_cur_x != 24 || s.tw_cur_y != 16) { FAIL("line ending moved cursor"); return; }
+    }
+    feed_script(&s, &ctx, "\x01|g0301|#\r\n\n");
+    if (s.tw_cur_y != 32 || s.tw_cur_x != 24) { FAIL("second LF lost"); return; }
+    feed_script(&s, &ctx, "\r\n");
+    if (s.tw_cur_y == 48 && s.tw_cur_x == 0) PASS();
+    else FAIL("ordinary CRLF lost");
+}
+
+static void test_cell_variable_actions(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("ATW restores hidden window position and retains COFF until CON");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0000090312|g0301|1\x1b" "0000$COFF$$DTW$$ETW$$MTW$$atw$"
+                          "$CURX$,$CURY$,$TWIN$,$CURSOR$,$TWFONT$,$ISEXTWIN$|");
+    if (tx_len != 14 || memcmp(tx_capture, "3,1,YES,NO,3,0", 14) ||
+        s.tw_x1 != 79 || !s.tw_active || s.tw_hidden) {
+        FAIL("ATW lost window, cursor or flags"); return;
+    }
+    s.rip2_state.protected_text_window = UINT64_C(1);
+    feed_script(&s, &ctx, "!|1\x1b" "0000$DTW$$MTW$|");
+    if (s.tw_hidden || s.tw_x1 != 79) { FAIL("protected text window changed"); return; }
+    PASS();
+}
+
+static void test_cell_variable_erase(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("ETW erases the current window and CLS preserves position and viewport");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0000090312|g0301|v01010505|");
+    memset(fb, 55, sizeof(fb));
+    uint8_t bg = s.palette[0];
+    feed_script(&s, &ctx, "!|1\x1b" "0000$etw$|");
+    if (fb[0] != bg || fb[W*63+79] != bg || fb[80] != 55 || fb[W*64] != 55 ||
+        s.tw_cur_x || s.tw_cur_y || draw_get_clip_x0() != 1) {
+        FAIL("ETW boundary, home or clip"); return;
+    }
+    feed_script(&s, &ctx, "!|g0301|1\x1b" "0000$cls$|");
+    if (fb[W*H-1] != bg || s.tw_cur_x != 24 || s.tw_cur_y != 16 ||
+        draw_get_clip_x0() != 1 || tx_len) {
+        FAIL("CLS reset the window, clipped or replied"); return;
+    }
+    PASS();
+}
+
+static void test_cell_variable_maximum(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("MTW uses the measured status-line grid and caps oversized font 4");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    static const int x[] = {639, 636, 639, 636, 639};
+    static const int y[] = {335, 335, 335, 335, 349};
+    for (int i = 0; i < 5; i++) {
+        char script[80];
+        snprintf(script, sizeof(script), "!|w000009031%d|g0301|1\x1b" "0000$mtw$|", i);
+        feed_script(&s, &ctx, script);
+        if (s.tw_x1 != x[i] || s.tw_y1 != y[i] || s.tw_cur_x || s.tw_cur_y) {
+            FAIL("MTW limits"); return;
+        }
+    }
+    PASS();
+}
+
+static void test_query_literal_window_values(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("measured window and port echoes preserve spelling, NULL consumes nothing");
+    init_fixture(&s, &ctx);
+    static const char names[] = "$TWW$,$twh$,$Twx1$,$PORTY0$,$TWHOME$";
+    feed_script(&s, &ctx, "!|1\x1b" "0000$TWW$,$twh$,$Twx1$,$PORTY0$,$TWHOME$$NULL$$SBAROFF$|");
+    if (tx_len == sizeof(names)-1 && !memcmp(names, tx_capture, tx_len)) PASS();
+    else FAIL("literal query changed");
+}
+
+static void test_extra_clipboards(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("negotiated clipboards use matching selectors and preserve ordinary clipboard");
+    init_fixture(&s, &ctx);
+    s.clipboard_slots_enabled = true;
+    for (int i = 0; i < 5; i++) {
+        char script[64];
+        snprintf(script, sizeof(script), "!|1C00000101%d|", i);
+        fb[0] = (uint8_t)(33 + i);
+        feed_script(&s, &ctx, script);
+    }
+    uint32_t used = s.psram_arena.used;
+    for (int i = 0; i < 5; i++) {
+        char script[64];
+        snprintf(script, sizeof(script), "!|1P050000%d|", i);
+        fb[5] = 0;
+        feed_script(&s, &ctx, script);
+        if (fb[5] != 33 + i) { FAIL("wrong clip selected"); return; }
+    }
+    feed_script(&s, &ctx, "!|1C000001015|1C000001014|1P0600000|");
+    if (s.psram_arena.used != used || fb[6] != 33) { FAIL("slot growth or invalid selector"); return; }
+    uint32_t capacity = s.psram_arena.size;
+    s.psram_arena.size = used;
+    feed_script(&s, &ctx, "!|1C00000Z0Z1|1P0700001|");
+    s.psram_arena.size = capacity;
+    if (fb[7] != 34) { FAIL("allocation failure lost old clip"); return; }
+    feed_script(&s, &ctx, "!|*|");
+    if (s.extra_clipboards[0].valid || !s.clipboard_slots_enabled) { FAIL("frame reset"); return; }
+    rip_session_reset(&s);
+    if (s.clipboard_slots_enabled || s.extra_clipboards[3].data || s.extra_clipboard_capacity[0]) {
+        FAIL("session reset retained slot"); return;
+    }
+    fb[0] = 97;
+    feed_script(&s, &ctx, "!|1C000001013|1P0900002|");
+    if (fb[9] == 97 && !s.extra_clipboards[2].valid) PASS();
+    else FAIL("legacy selectors must share the ordinary clipboard");
+}
+
+typedef struct {
+    int count;
+    rip_service_kind_t kind;
+    char text[66];
+} service_result_t;
+
+static void record_service(void *user, rip_service_kind_t kind, const char *text, int len) {
+    service_result_t *r = (service_result_t *)user;
+    r->count++;
+    r->kind = kind;
+    if (len < 0 || len > 64) { r->count = -100; return; }
+    memcpy(r->text, text, (size_t)len);
+    r->text[len] = 0;
+}
+
+static void test_service_handler(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    service_result_t r = {0};
+    TEST("typed services isolate local sound, MIDI, tone and prompt from host replies");
+    init_fixture(&s, &ctx);
+    rip_set_service_handler(&s, record_service, &r);
+    feed_script(&s, &ctx, "!|1w0000ding.wav|");
+    if (r.kind != RIP_SERVICE_AUDIO || strcmp(r.text, "ding.wav")) { FAIL("wave"); return; }
+    feed_script(&s, &ctx, "!|1w0000$OFF$|");
+    if (r.count != 2 || r.text[0]) { FAIL("stop"); return; }
+    feed_script(&s, &ctx, "!|1Z0000note.mid|");
+    if (r.kind != RIP_SERVICE_MIDI || strcmp(r.text, "note.mid")) { FAIL("MIDI"); return; }
+    feed_script(&s, &ctx, "!|1\x1b" "0000$BEEP$$alarm$|");
+    if (r.kind != RIP_SERVICE_TONE || strcmp(r.text, "ALARM") || r.count != 5) {
+        FAIL("macro tone"); return;
+    }
+    feed_script(&s, &ctx, "!|1\x1b" "0000$APP0$|");
+    if (r.kind != RIP_SERVICE_PROMPT || strcmp(r.text, "$APP0$") || tx_len || !s.query_pending) {
+        FAIL("private service data escaped or prompt missing"); return;
+    }
+    rip_query_response_byte_state(&s, 'X');
+    if (!rip_cancel_prompt(&s) || rip_cancel_prompt(&s) || tx_len || s.app_vars[0][0] ||
+        s.query_response[0]) { FAIL("prompt cancellation"); return; }
+    rip_session_reset(&s);
+    feed_script(&s, &ctx, "!|1\x1b" "0000$APP1$|");
+    rip_query_response_byte_state(&s, 'Y');
+    rip_query_response_byte_state(&s, 0);
+    if (r.count != 7 || tx_len != 1 || tx_capture[0] != 'Y') {
+        FAIL("normal reply should reach host once"); return;
+    }
+    rip_set_service_handler(&s, NULL, NULL);
+    feed_script(&s, &ctx, "!|1w0000$OFF$|");
+    if (tx_len == 3 && tx_capture[1] == 0x3D && tx_capture[2] == 0) PASS();
+    else FAIL("unregister did not restore legacy markers");
+}
+
+static void test_microansi_bank(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("borrowed MAF selects an exact key, checks each face and skips row padding");
+    init_fixture(&s, &ctx);
+    static uint8_t bank[120 + 5 * (50 + 255)] =
+        "\004 RIPterm v2.0 MicroANSI Font File \004\n\r\0\032";
+    bank[40] = 1; bank[42] = 60;
+    bank[60] = 128; bank[61] = 2;
+    bank[62] = 224; bank[63] = 1;
+    for (int i = 0; i < 5; i++) {
+        int at = 120 + i * 305;
+        bank[64+i*4] = (uint8_t)at; bank[65+i*4] = (uint8_t)(at >> 8);
+        bank[at] = 7; bank[at+2] = 1; bank[at+34] = 255; bank[at+36] = 1;
+        bank[at+50+'A'-1] = 0x81;
+    }
+    if (rip_set_maf(NULL, bank, sizeof(bank), 640, 480) ||
+        rip_set_maf(&s, bank, sizeof(bank), 640, 400) ||
+        !rip_set_maf(&s, bank, sizeof(bank), 640, 480)) { FAIL("wrong MAF key"); return; }
+    for (size_t n = 0; n < sizeof(bank); ++n)
+        if (rip_set_maf(&s, bank, n, 640, 480)) { FAIL("truncated MAF accepted"); return; }
+    uint8_t bad[sizeof(bank)];
+    const int damaged[] = {0, 40, 45, 66, 120, 122, 154, 156};
+    for (unsigned i = 0; i < sizeof(damaged)/sizeof(*damaged); ++i) {
+        memcpy(bad, bank, sizeof(bank)); bad[damaged[i]] ^= 0x80;
+        if (rip_set_maf(&s, bad, sizeof(bad), 640, 480)) { FAIL("invalid MAF accepted"); return; }
+    }
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0000090311|#\r\nA");
+    if (fb[0] != s.palette[15] || fb[1] || fb[6] || fb[8*W] != s.palette[15] || s.tw_cur_x != 7) {
+        FAIL("glyph index or padding"); return;
+    }
+    rip_session_reset(&s);
+    if (s.maf[0].glyphs && rip_set_maf(&s, NULL, 0, 0, 0) && !s.maf[0].glyphs) PASS();
+    else FAIL("bank lifetime");
+}
+
+static void test_query_unfinished_call(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const char expected[] = "A$SENV(POP$B$WORLD($C640:350\r";
+    TEST("query retains malformed calls and expands the next variable");
+    init_fixture(&s, &ctx);
+    tx_reset();
+    feed_script(&s, &ctx, "!|1\x1b" "0000$SENV(PUSH)$A$SENV(POP$B$WORLD($C$WORLD$^M|");
+    if (tx_len == (int)sizeof(expected)-1 && !memcmp(tx_capture, expected, sizeof(expected)-1))
+        PASS();
+    else FAIL("bad function syntax lost or swallowed adjacent query data");
 }
 
 static void test_zero_viewport_suppresses_drawing(void) {
@@ -1995,14 +3358,14 @@ static void test_palette_save_apply_round_trip(void) {
     TEST("rip_save_palette + rip_apply_palette round-trips custom colors");
     init_fixture(&s, &ctx);
     /* Customize palette index 5 to a non-default value. */
-    feed_script(&s, &ctx, "!|a0510|");  /* idx=5, ega64=16 */
-    custom_red = palette[245];
+    feed_script(&s, &ctx, "!|a0510|");  /* idx=5, base-36 10 = EGA64 red 36 */
+    custom_red = palette[RIPLIB_PALETTE_BASE + 5];
     /* Save snapshot, then clobber the live palette to default. */
     rip_save_palette(&s);
-    palette[245] = 0x1234;
+    palette[RIPLIB_PALETTE_BASE + 5] = 0x1234;
     /* Re-apply — saved snapshot must come back. */
     rip_apply_palette();
-    if (palette[245] == custom_red && custom_red != 0x1234)
+    if (palette[RIPLIB_PALETTE_BASE + 5] == custom_red && custom_red == 0xF800)
         PASS();
     else
         FAIL("palette save/apply did not round-trip");
@@ -2034,7 +3397,7 @@ static void test_port_switch_preserves_color_and_pos(void) {
     rip_state_t s;
     comp_context_t ctx;
 
-    TEST("port switch saves/restores color, position, line style, fill");
+    TEST("port switch restores position and keeps selected style");
     init_fixture(&s, &ctx);
     /* Define port 1.  Set state on port 0 first. */
     s.draw_color = 7;
@@ -2048,9 +3411,9 @@ static void test_port_switch_preserves_color_and_pos(void) {
     /* Mutate state inside port 1. */
     s.draw_color = 2;
     s.draw_x = 30;
-    /* Switch back to port 0 — state should be restored. */
+    /* Restore port 0 position while retaining the current graphics style. */
     feed_script(&s, &ctx, "!|2s000|");
-    if (s.draw_color == 7 &&
+    if (s.draw_color == 2 &&
         s.fill_color == 11 &&
         s.draw_x == 100 &&
         s.draw_y == 80 &&
@@ -2117,19 +3480,107 @@ static void test_mouse_click_dispatches_host_string(void) {
     rip_state_t s;
     comp_context_t ctx;
 
-    TEST("mouse click on active region pushes host text to TX");
+    TEST("1M clicks repeat without an implicit Return");
     init_fixture(&s, &ctx);
-    /* 1M region #1 at (10,10)-(50,30) hotkey=A flags=0 host=GO. */
-    feed_script(&s, &ctx, "!|1M010A0A1E0U1T00000GO|");
+    feed_script(&s, &ctx, "!|1M000A0A1E0U1000000~S|#\r\n");
     if (s.num_mouse_regions != 1) { FAIL("setup: 1M missed"); return; }
     tx_reset();
-    /* Click inside the region (in card pixel space). */
+    rip_mouse_event_state(&s, 25, 20, false);
     rip_mouse_event_state(&s, 25, 20, true);
-    /* Expect "GO\r" pushed to TX. */
-    if (tx_len == 3 && memcmp(tx_capture, "GO\r", 3) == 0)
+    rip_mouse_event_state(&s, 25, 20, true);
+    if (tx_len == 4 && memcmp(tx_capture, "~S~S", 4) == 0 &&
+        s.num_mouse_regions == 1 && s.mouse_regions[0].active)
         PASS();
     else
-        FAIL("click did not dispatch host text");
+        FAIL("1M repeated click changed the payload or disabled a live field");
+}
+
+static void test_mouse_field_hotkey(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1M stores the RIPtel hotkey without replacing the click payload");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1E0U" "10" "2G" "000" "GO|");
+    tx_reset();
+    rip_mouse_event_state(&s, 25, 20, true);
+    if (s.num_mouse_regions == 1 && s.mouse_regions[0].hotkey == 'X' &&
+        (s.mouse_regions[0].flags & RIP_MF_INVERT) &&
+        tx_len == 2 && !memcmp(tx_capture, "GO", 2))
+        PASS();
+    else FAIL("1M hotkey confused with flags or payload");
+}
+
+static void test_mouse_field_rejections(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1M rejects empty commands and hotkeys above 255 without consuming slots");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1E0U0000000|1M000A0A1E0U0074000A|"
+                           "1M000A0A1E0U00ZZ000B|1M000A0A1E0U0073000C|");
+    if (s.num_mouse_regions == 1 && s.mouse_regions[0].hotkey == 255 &&
+        s.mouse_regions[0].text_len == 1 && s.mouse_regions[0].text[0] == 'C')
+        PASS();
+    else FAIL("1M command or hotkey validation mismatch");
+}
+
+static void test_mouse_plain_field_controls(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1M interprets explicit control characters on each click");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1E0U0000000GO^M^j^^M^?^|");
+    tx_reset();
+    rip_mouse_event_state(&s, 25, 20, true);
+    rip_mouse_event_state(&s, 25, 20, true);
+    const char want[] = "GO\r\n^M^?^GO\r\n^M^?^";
+    if (tx_len == sizeof(want)-1 && !memcmp(tx_capture, want, sizeof(want)-1))
+        PASS();
+    else
+        FAIL("1M control expansion did not preserve the original command");
+}
+
+static void test_mouse_plain_field_escape_edges(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1M preserves unrecognized codes and expands backticks and punctuation");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1E0U0200000`m`j``^@^^`^A^z^[^]^_^|");
+    tx_reset();
+    rip_mouse_event_state(&s, 25, 20, true);
+    /* A backtick followed by a caret encodes 0x1e. */
+    const char want[] = "\r\n`^@^\x1e" "A\x1a\x1b\x1d\x1f^";
+    if (!s.num_mouse_regions && tx_len == sizeof(want)-1 &&
+        !memcmp(tx_capture, want, sizeof(want)-1)) PASS();
+    else FAIL("1M clear=2 or control code expansion differed from RIPtel");
+}
+
+static void test_mouse_plain_field_reset(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1M clr=1 resets the scene after dispatch");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|c04|1M000A0A1E0U0000000OLD|1M000A0A1E0U0100000X|");
+    tx_reset();
+    rip_mouse_event_state(&s, 25, 20, true);
+    if (tx_len == 1 && tx_capture[0] == 'X' && s.num_mouse_regions == 0 &&
+        s.draw_color == 15)
+        PASS();
+    else
+        FAIL("1M clr=1 did not transmit and reset");
+}
+
+static void test_mouse_plain_field_then_button(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1K permits 1U to reuse a former 1M slot");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1E0U1000000OLD|1K|1U0A0A1E0U0000<>LABEL<>GO|");
+    tx_reset();
+    rip_mouse_event_state(&s, 25, 20, true);
+    if (tx_len == 3 && !memcmp(tx_capture, "GO\r", 3))
+        PASS();
+    else
+        FAIL("1U dispatch inherited 1M semantics");
 }
 
 static void test_mouse_radio_deselects_others(void) {
@@ -2223,7 +3674,7 @@ static void test_mouse_click_uses_latest_overlapping_region(void) {
     feed_script(&s, &ctx, "!|1M020A0A1E1E0000000NEW|");
     tx_reset();
     rip_mouse_event_state(&s, 15, 20, true);
-    if (tx_len == 4 && memcmp(tx_capture, "NEW\r", 4) == 0)
+    if (tx_len == 3 && memcmp(tx_capture, "NEW", 3) == 0)
         PASS();
     else
         FAIL("older overlapping mouse region won the hit test");
@@ -2232,38 +3683,31 @@ static void test_mouse_click_uses_latest_overlapping_region(void) {
 static void test_polygon_overflow_rejected(void) {
     rip_state_t s;
     comp_context_t ctx;
-    char script[2 + 4 + 4 + 65 * 4 + 2];
-    int idx = 0;
+    static const struct { int n; const char *digits; } cases[] = {
+        {65, "1T"}, {192, "5C"}, {193, "5D"}
+    };
+    char script[5 + 193*4 + 2];
 
-    TEST("polygon command with > 64 vertices is rejected");
+    TEST("polygon accepts 65 and 192 vertices and rejects 193 without truncating");
     init_fixture(&s, &ctx);
-    /* Build a !|P<npts:2><pts...>| with npts = 65.  The handler must
-     * reject this without writing pixels. */
-    script[idx++] = '!';
-    script[idx++] = '|';
-    script[idx++] = 'P';
-    /* npts = 65 = "1T" in MegaNum (1*36+29=65). */
-    script[idx++] = '1';
-    script[idx++] = 'T';
-    /* Provide 65 dummy 4-char (XY) entries so length validation cannot
-     * truncate.  Use "0000" repeated. */
-    for (int i = 0; i < 65; i++) {
-        script[idx++] = '0';
-        script[idx++] = '0';
-        script[idx++] = '0';
-        script[idx++] = '0';
+    /* A white sentinel used to hide drawing by the default white pen.
+     * A first edge and a distinct final edge catch dropped vertices. */
+    for (unsigned i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        int n = cases[i].n;
+        memcpy(script, "!|P", 3);
+        memcpy(script+3, cases[i].digits, 2);
+        for (int j = 0; j < n; ++j)
+            memcpy(script+5+j*4, !j ? "0000" : j == n-1 ? "0808" : "0800", 4);
+        memcpy(script+5+n*4, "|", 2);
+        memset(fb, RIPLIB_PALETTE_BASE + 3, sizeof(fb));
+        feed_script(&s, &ctx, script);
+        uint8_t expected = RIPLIB_PALETTE_BASE + (n <= 192 ? 15 : 3);
+        if (draw_get_pixel(4, 0) != expected || draw_get_pixel(8, 3) != expected ||
+            draw_get_pixel(0, 0) != expected) {
+            FAIL("polygon was dropped, truncated or drawn above the 192-vertex limit"); return;
+        }
     }
-    script[idx++] = '|';
-    script[idx] = '\0';
-    /* Pre-paint pixel (0,0) sentinel. */
-    draw_set_color(0xFF);
-    draw_pixel(0, 0);
-    feed_script(&s, &ctx, script);
-    /* Pixel must remain 0xFF — polygon must not have drawn. */
-    if (draw_get_pixel(0, 0) == 0xFF)
-        PASS();
-    else
-        FAIL("oversized polygon was drawn");
+    PASS();
 }
 
 static void test_set_one_palette_entry(void) {
@@ -2273,10 +3717,10 @@ static void test_set_one_palette_entry(void) {
 
     TEST("'a' updates a single palette slot");
     init_fixture(&s, &ctx);
-    before = palette[243];  /* slot 3 → palette index 240+3 = 243 */
+    before = palette[RIPLIB_PALETTE_BASE + 3];
     /* a 03 04: set palette idx 3 to EGA64 color 0x04 (high red) → RGB565 0xA800 */
     feed_script(&s, &ctx, "!|a0304|");
-    if (palette[243] != before && palette[243] == 0xA800)
+    if (palette[RIPLIB_PALETTE_BASE + 3] != before && palette[RIPLIB_PALETTE_BASE + 3] == 0xA800)
         PASS();
     else
         FAIL("'a' did not write expected palette entry");
@@ -2499,16 +3943,16 @@ static void test_back_color_visible_in_pattern_fill(void) {
 
     TEST("RIP_BACK_COLOR shows through patterned bar OFF bits");
     init_fixture(&s, &ctx);
-    /* k5: back_color=5 (palette slot 245).
-     * S 02 0C: BGI LINE_FILL pattern, fill_color=12 (palette slot 252).
+    /* k5: back_color=5.
+     * S 02 0C: BGI LINE_FILL pattern, fill_color=12.
      * B 05 05 0F 0F: bar (5,5)-(15,15).
-     * Pattern 4 (horizontal) row 5 (y&7=5) = 0x00 → all OFF → back_color
-     * Pattern 4 row 6 (y&7=6) = 0xFF → all ON → fill_color */
+     * Driver LINE row 6 (y&7=6) = 0x00 → all OFF → back_color
+     * Driver LINE row 5 (y&7=5) = 0xFF → all ON → fill_color */
     feed_script(&s, &ctx, "!|k5|");
     feed_script(&s, &ctx, "!|S020C|");
     feed_script(&s, &ctx, "!|B05050F0F|");
-    if (draw_get_pixel(10, 5) == 245 &&
-        draw_get_pixel(10, 6) == 252)
+    if (draw_get_pixel(10, 6) == RIPLIB_PALETTE_BASE + 5 &&
+        draw_get_pixel(10, 5) == RIPLIB_PALETTE_BASE + 12)
         PASS();
     else
         FAIL("pattern fill did not use back_color for OFF bits");
@@ -2520,9 +3964,9 @@ static void test_erase_view_uses_back_color(void) {
 
     TEST("RIP_ERASE_VIEW clears viewport to back_color (not 0)");
     init_fixture(&s, &ctx);
-    feed_script(&s, &ctx, "!|k7|");      /* back_color = 7 → palette slot 247 */
+    feed_script(&s, &ctx, "!|k7|");      /* back_color = 7 */
     feed_script(&s, &ctx, "!|E|");        /* erase view */
-    if (draw_get_pixel(100, 100) == 247)
+    if (draw_get_pixel(100, 100) == RIPLIB_PALETTE_BASE + 7)
         PASS();
     else
         FAIL("E erased to wrong color");
@@ -2537,9 +3981,9 @@ static void test_back_color_command_propagates_to_draw_layer(void) {
     /* Set fill style first, then change back, then bar — back change must
      * have updated the draw layer so OFF bits use the new back_color. */
     feed_script(&s, &ctx, "!|S020C|");
-    feed_script(&s, &ctx, "!|k3|");      /* back_color = 3 → palette slot 243 */
+    feed_script(&s, &ctx, "!|k3|");      /* back_color = 3 */
     feed_script(&s, &ctx, "!|B05050F0F|");
-    if (draw_get_pixel(10, 5) == 243)    /* OFF bit row */
+    if (draw_get_pixel(10, 6) == RIPLIB_PALETTE_BASE + 3)  /* OFF bit row */
         PASS();
     else
         FAIL("back_color change did not propagate");
@@ -2551,16 +3995,24 @@ static void test_scroll_clears_only_source_rect(void) {
 
     TEST("RIP_SCROLL clamps strip clear to source rect");
     init_fixture(&s, &ctx);
-    /* Pre-paint a pixel between source rect (10..15, 11..18)
-     * and dest rect (20..25, 11..18) — must survive the scroll. */
-    draw_set_color(0xFF);
-    draw_pixel(16, 12);
-    /* x0=10 y0=10 x1=15 y1=15 dx=10 dy=0 fc=0 */
-    feed_script(&s, &ctx, "!|+0A0A0F0F0A0000|");
-    if (draw_get_pixel(16, 12) == 0xFF)
-        PASS();
-    else
-        FAIL("strip clear leaked past source rect");
+    /* |1G moves vertically. |+ draws a skewed oval chord (D-14).
+     * Move (10..15,11..18) to row 22 with background brush 2.
+     * Distinct source, background and margin expose no-op and overfill. */
+    memset(fb, RIPLIB_PALETTE_BASE + 5, sizeof(fb));
+    for (int y = 11; y <= 18; ++y)
+        memset(fb + y*W + 10, RIPLIB_PALETTE_BASE + 2, 6);
+    feed_script(&s, &ctx, "!|k03|1G0A0A0F0F200K|");
+    for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+        int color = 5;
+        if (x >= 10 && x <= 15) {
+            if (y >= 11 && y <= 18) color = 3;
+            if (y >= 22 && y <= 29) color = 2;
+        }
+        if (fb[y*W + x] != RIPLIB_PALETTE_BASE + color) {
+            FAIL("wrong scroll destination, source clear or margin"); return;
+        }
+    }
+    PASS();
 }
 
 static void test_eval_if_ge_5_eq_5(void) {
@@ -2629,12 +4081,271 @@ static void test_l2_port_define(void) {
     /* port=1 x0=00 y0=0A(10) x1=14(40) y1=0U(30) flags=00 */
     feed_script(&s, &ctx, "!|2P1000A140U00|");
     if (s.ports[1].allocated &&
-        s.ports[1].vp_x0 == 0  && s.ports[1].vp_x1 == 40 &&
-        s.ports[1].vp_y0 == 11 && s.ports[1].vp_y1 == 35) {
+        s.ports[1].vp_x0 == 0  && s.ports[1].vp_x1 == 39 &&
+        s.ports[1].vp_y0 == 11 && s.ports[1].vp_y1 == 33) {
         PASS();
     } else {
         FAIL("2P port viewport wrong or not allocated");
     }
+}
+
+static void test_shared_port_definitions(void) {
+    /* tests/fixtures/port_lifecycle.json, nine D-43 definitions with
+     * offscreen=0. Expected rectangles are exclusive device coordinates. */
+    static const struct { const char *wire; int32_t x, y, right, bottom; } cases[] = {
+        {"!|2P20A0K322I00020000|", 10, 22, 110, 102},
+        {"!|2P20000010100020000|", 0, 0, 1, 1},
+        {"!|2P20A0K0A2I00020000|", 10, 22, 10, 102},
+        {"!|2P20A0K320K00020000|", 10, 22, 110, 22},
+        {"!|2P2320K0A2I00020000|", 110, 22, 65546, 102},
+        {"!|2P20A2I320K00020000|", 10, 102, 110, 65558},
+        {"!|2P2I2A0JGB400020000|", 650, 411, 700, 457},
+        {"!|2P20000ZK7200020000|", 0, 0, 1280, 290},
+        {"!|2P20000Q0QO00020000|", 0, 0, 936, 1097}
+    };
+    rip_state_t s; comp_context_t ctx;
+    TEST("shared |2P preserves nine D-43 rectangles and clips only physical writes");
+    init_fixture(&s, &ctx);
+    for (size_t i = 0; i < sizeof(cases)/sizeof(cases[0]); ++i) {
+        feed_script(&s, &ctx, cases[i].wire);
+        feed_script(&s, &ctx, "2s000|2s200|");
+        const rip_port_t *p = &s.ports[2];
+        if (s.active_port != 2 || !p->allocated || p->vp_x0 != cases[i].x ||
+            p->vp_y0 != cases[i].y || p->vp_x1 + 1 != cases[i].right ||
+            p->vp_y1 + 1 != cases[i].bottom) {
+            FAIL("stored port differs from driver bounds"); return;
+        }
+        memset(fb, 0, sizeof(fb));
+        feed_script(&s, &ctx, "^|~|"); /* reapply graphics state, including empty clips */
+        draw_set_color(7);
+        draw_rect(0, 0, W, H, true);
+        for (int y = 0; y < H; ++y) for (int x = 0; x < W; ++x) {
+            bool inside = x >= cases[i].x && x < cases[i].right &&
+                          y >= cases[i].y && y < cases[i].bottom;
+            if (fb[y*W+x] != (inside ? 7 : 0)) {
+                FAIL("physical clip changed after switching or state restore"); return;
+            }
+        }
+    }
+    PASS();
+}
+
+static void test_shared_port_copy_edges(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|2C preserves sampling phase across wide, empty and off-display shared ports");
+    init_fixture(&s, &ctx);
+    /* Slot 1 is [638,642), 2 is [110,65546), 3 is empty, 4 is off-screen. */
+    feed_script(&s, &ctx, "!|2P1HQ00HU010000|2P232000A010000|2P3000000010000|2P4I200I7010000|");
+    for (int mode = 0; mode <= 4; ++mode) {
+        char copy[] = "!|2C" "100000000" "00A000I01" "000000|";
+        copy[22] = (char)('0' + mode);
+        memset(fb, 0x51, sizeof(fb));
+        fb[638] = 7; fb[639] = 11;
+        feed_script(&s, &ctx, copy);
+        for (int i = 0; i < 8; ++i) {
+            uint8_t expected = i < 4 ? image_rop_expected(mode, i < 2 ? 7 : 11, 0x51) : 0x51;
+            if (fb[10+i] != expected) { FAIL("physical source edge changed scale"); return; }
+        }
+    }
+    memset(fb, 0x33, sizeof(fb));
+    fb[0] = 9; fb[1] = 13;
+    feed_script(&s, &ctx, "!|2C" "000000201" "200000000" "000000|");
+    if (fb[109] != 0x33 || fb[110] != 9 || fb[639] != 9 || fb[W] != 0x33) {
+        FAIL("wrapped destination was discarded or rescaled to fit"); return;
+    }
+    memset(fb, 0x33, sizeof(fb));
+    feed_script(&s, &ctx, "!|2C" "300000000" "000000401" "400000|"
+                         "2C" "400000000" "000000401" "400000|"
+                         "2C" "000000401" "300000000" "400000|"
+                         "2C" "000000401" "400000000" "400000|");
+    for (size_t i = 0; i < sizeof(fb); ++i)
+        if (fb[i] != 0x33) { FAIL("empty or disjoint transfer wrote pixels"); return; }
+    PASS();
+}
+
+static void test_offscreen_session_binding(void) {
+    rip_state_t a, b; comp_context_t ctx;
+    uint8_t storage[12];
+    TEST("session activation and embedded reset restore the master device and clip");
+    init_fixture(&a, &ctx);
+    if (rip_set_port_storage(&a, (uint8_t *)&a, sizeof(a)) ||
+        !rip_set_port_storage(&a, storage, sizeof(storage))) { FAIL("buffer binding"); return; }
+    feed_script(&a, &ctx, "!|2P1000004030003|");
+    memset(&b, 0, sizeof(b));
+    rip_init_first(&b);
+    track_arena(&b.psram_arena);
+    if (draw_get_fb() != fb || draw_get_clip_x1() != W-1) { FAIL("fresh session"); return; }
+    rip_activate(&a);
+    if (draw_get_fb() != storage || draw_get_clip_y1() != 2) { FAIL("resume"); return; }
+    feed_script(&a, &ctx, "3-0000030200$RESET$|");
+    if (a.active_port || draw_get_fb() != fb || draw_get_clip_x1() != W-1 ||
+        draw_get_clip_y1() != H-1) { FAIL("stale target after text reset"); return; }
+    feed_script(&a, &ctx, "2p1000|");
+    if (!rip_set_port_storage(&a, NULL, 0)) { FAIL("detach after delete"); return; }
+    PASS();
+}
+
+static void test_scroll_copy_viewport(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("scroll and blit respect empty and partial destination clips");
+    init_fixture(&s, &ctx);
+    fb[0] = 1; fb[1] = 2; fb[2] = 3;
+    feed_script(&s, &ctx, "!|2P1000000030002|1G000002000002|1g00000200000300|");
+    if (fb[2*W] || fb[3*W]) { FAIL("empty viewport painted"); return; }
+    feed_script(&s, &ctx, "2P1010202040002|1G000002000002|1g00000200000300|");
+    for (int y = 2; y <= 3; ++y)
+        if (fb[y*W] || fb[y*W+1] != 2 || fb[y*W+2]) {
+            FAIL("clipping lost sample position"); return;
+        }
+    PASS();
+}
+
+static void test_offscreen_storage_bounds(void) {
+    rip_state_t s; comp_context_t ctx;
+    uint8_t storage[14], other[12];
+    TEST("offscreen |2P uses both floor-scaled endpoints and an exact bounded surface");
+    init_fixture(&s, &ctx);
+    memset(storage, 0xA6, sizeof(storage));
+    if (!rip_set_port_storage(&s, storage + 1, 12)) { FAIL("attach refused"); return; }
+    /* [10,14) x [6,8) maps to width 4, height floor(64/7)-floor(48/7)=3.
+     * Scaling the difference would give only two rows. */
+    feed_script(&s, &ctx, "!|2P10A060E0800030000|");
+    const rip_port_t *p = &s.ports[1];
+    if (!p->allocated || s.active_port != 1 || p->pixels != storage + 1 ||
+        p->pixel_width != 4 || p->pixel_height != 3 ||
+        p->vp_x0 || p->vp_y0 || p->vp_x1 != 3 || p->vp_y1 != 2 ||
+        draw_get_fb() != p->pixels || draw_get_clip_x1() != 3 || draw_get_clip_y1() != 2) {
+        FAIL("offscreen origin, extent, clip or target"); return;
+    }
+    for (int i = 1; i <= 12; ++i)
+        if (storage[i] != s.palette[0]) { FAIL("uncleared allocation"); return; }
+    if (rip_set_port_storage(&s, other, sizeof(other)) || rip_set_port_storage(&s, NULL, 0)) {
+        FAIL("live surface lost its backing buffer"); return;
+    }
+    /* Paint the last pixel, then try to write past both exclusive ends. */
+    feed_script(&s, &ctx, "c05|X0302|c07|X0402|X0003|");
+    if (storage[12] != s.palette[5] || storage[0] != 0xA6 || storage[13] != 0xA6 ||
+        fb[2*W+3] || fb[2*W+4] || fb[3*W]) {
+        FAIL("offscreen drawing escaped the surface"); return;
+    }
+    feed_script(&s, &ctx, "2s000|c06|X0302|");
+    if (draw_get_fb() != fb || fb[2*W+3] != s.palette[6] || storage[12] != s.palette[5]) {
+        FAIL("master target or offscreen pixel lost on switch"); return;
+    }
+    feed_script(&s, &ctx, "2s100|");
+    rip_session_reset(&s);
+    if (s.active_port || s.ports[1].allocated || s.ports[1].pixels || draw_get_fb() != fb) {
+        FAIL("reset retained offscreen target"); return;
+    }
+    memset(storage, 0xA6, sizeof(storage));
+    feed_script(&s, &ctx, "!|2P1000004030001|");
+    if (s.ports[1].pixels) { FAIL("reset retained caller storage"); return; }
+    for (size_t i = 0; i < sizeof(storage); ++i)
+        if (storage[i] != 0xA6) { FAIL("detached buffer reused"); return; }
+    PASS();
+}
+
+static void test_offscreen_storage_reuse(void) {
+    rip_state_t s; comp_context_t ctx;
+    uint8_t storage[14];
+    TEST("offscreen first fit reuses deleted holes and preserves live neighbours");
+    init_fixture(&s, &ctx);
+    memset(storage, 0xB6, sizeof(storage));
+    if (!rip_set_port_storage(&s, storage + 1, 12)) { FAIL("attach refused"); return; }
+    feed_script(&s, &ctx, "!|2P1000002020001|2P2000002020001|2P3000002020001|");
+    if (s.ports[1].pixels != storage+1 || s.ports[2].pixels != storage+5 ||
+        s.ports[3].pixels != storage+9 || draw_get_fb() != fb) {
+        FAIL("unexpected placement or selection"); return;
+    }
+    memset(storage + 1, 0x61, 12);
+    feed_script(&s, &ctx, "2p2000|2P4000005010003|"); /* five bytes cannot fit */
+    if (s.ports[2].allocated || s.ports[4].allocated || s.ports[4].pixels ||
+        s.active_port || draw_get_fb() != fb) {
+        FAIL("failed allocation stole a slot or switched targets"); return;
+    }
+    feed_script(&s, &ctx, "2P4000002020001|");
+    if (s.ports[4].pixels != storage+5 || s.ports[3].pixels != storage+9 ||
+        storage[0] != 0xB6 || storage[13] != 0xB6) {
+        FAIL("hole not reused or neighbour moved"); return;
+    }
+    for (int i = 1; i <= 12; ++i)
+        if (storage[i] != (i >= 5 && i <= 8 ? s.palette[0] : 0x61)) {
+            FAIL("wrong region cleared on reuse"); return;
+        }
+    feed_script(&s, &ctx, "2p0000|2P5000004030001|");
+    if (s.ports[5].pixels != storage+1) { FAIL("delete-all did not free full span"); return; }
+    PASS();
+}
+
+static void test_offscreen_storage_replacement(void) {
+    rip_state_t s; comp_context_t ctx;
+    uint8_t storage[14];
+    TEST("offscreen protected refusal and failed active replacement follow D-43");
+    init_fixture(&s, &ctx);
+    memset(storage, 0x35, sizeof(storage));
+    if (!rip_set_port_storage(&s, storage + 1, 12)) { FAIL("attach refused"); return; }
+    feed_script(&s, &ctx, "!|2P1000004030003|2s101|c05|X0000|");
+    feed_script(&s, &ctx, "2P100000D010003|2p1100|");
+    if (s.active_port != 1 || !(s.ports[1].flags & RIP_PORT_FLAG_PROTECTED) ||
+        s.ports[1].pixels != storage+1 || draw_get_fb() != storage+1 || storage[1] != s.palette[5]) {
+        FAIL("protected surface was replaced or deleted"); return;
+    }
+    /* Remove protection, then fail by one byte. The old slot is gone
+     * before allocation, so reselection recreates a shared default. */
+    feed_script(&s, &ctx, "2s102|2P100000D010003|");
+    if (s.active_port != 1 || !s.ports[1].allocated || s.ports[1].pixels ||
+        !(s.ports[1].flags & RIP_PORT_FLAG_FULLSCREEN) ||
+        s.vp_x0 || s.vp_y0 || s.vp_x1 != W-1 || s.vp_y1 != H-1 || draw_get_fb() != fb) {
+        FAIL("failed replacement retained the old target or lost active index"); return;
+    }
+    feed_script(&s, &ctx, "2P2000004030001|2P3040000010003|"); /* wrapped width 65532 */
+    if (s.ports[2].pixels != storage+1 || s.ports[3].allocated || s.active_port != 1 ||
+        storage[0] != 0x35 || storage[13] != 0x35) {
+        FAIL("replacement leaked storage or wrapped extent escaped budget"); return;
+    }
+    PASS();
+}
+
+static void test_offscreen_storage_copy(void) {
+    rip_state_t s; comp_context_t ctx;
+    uint8_t storage[30];
+    TEST("nonactive |2C copies across surfaces and restores the selected target and clip");
+    init_fixture(&s, &ctx);
+    memset(storage, 0x73, sizeof(storage));
+    if (!rip_set_port_storage(&s, storage+1, 28)) { FAIL("attach refused"); return; }
+    feed_script(&s, &ctx, "!|2P1000004030001|2P2000004030001|2P3000002020003|");
+    if (s.ports[1].pixels != storage+1 || s.ports[2].pixels != storage+13 ||
+        s.ports[3].pixels != storage+25 || draw_get_fb() != storage+25) {
+        FAIL("copy fixture targets missing"); return;
+    }
+    for (int i = 0; i < 12; ++i) storage[1+i] = (uint8_t)(0x40+i);
+    feed_script(&s, &ctx, "2C" "100000000" "200000000" "000000|");
+    if (memcmp(storage+1, storage+13, 12) || fb[0] || storage[25] != s.palette[0]) {
+        FAIL("inactive copy used the smaller active port"); return;
+    }
+    feed_script(&s, &ctx, "2C" "200000000" "00A000E03" "000000|");
+    for (int y = 0; y < 3; ++y)
+        if (memcmp(fb + y*W + 10, storage+1+y*4, 4)) {
+            FAIL("offscreen-to-master copy used the wrong pitch or clip"); return;
+        }
+    memset(storage+1, 0, 12);
+    /* Copy back with NOTSRCCOPY to expose accidental reads from destination. */
+    feed_script(&s, &ctx, "2C" "00A000E03" "100000000" "400000|");
+    for (int i = 0; i < 12; ++i)
+        if (storage[1+i] != (uint8_t)~(0x40+i) || storage[13+i] != (uint8_t)(0x40+i)) {
+            FAIL("master-to-offscreen copy used the wrong ROP or surface"); return;
+        }
+    if (s.active_port != 3 || draw_get_fb() != storage+25 ||
+        draw_get_clip_x0() || draw_get_clip_y0() ||
+        draw_get_clip_x1() != 1 || draw_get_clip_y1() != 1) {
+        FAIL("copy leaked its temporary draw target"); return;
+    }
+    feed_script(&s, &ctx, "c07|X0101|");
+    if (storage[28] != s.palette[7] || storage[0] != 0x73 || storage[29] != 0x73) {
+        FAIL("restored target writes or storage guards"); return;
+    }
+    rip_session_reset(&s);
+    PASS();
 }
 
 static void test_l2_port_define_reads_full_flags(void) {
@@ -2679,11 +4390,10 @@ static void test_l2_port_define_ignores_unread_flag_bits(void) {
     feed_script(&s, &ctx, "!|2P1000A140U000C|");
     if (!s.ports[1].allocated) { FAIL("2P did not allocate the port"); return; }
     if (s.ports[1].flags != 0) { FAIL("2P set flags from unread bits"); return; }
-    /* First define put x1 at "14" = 40.  Redefine with x1 = "0A" = 10; a
-     * wrongly-protected port would refuse and leave it at 40. */
-    if (s.ports[1].vp_x1 != 40) { FAIL("setup: first define did not take"); return; }
+    /* Exclusive x1 changes from 40 to 10. A protected port would refuse. */
+    if (s.ports[1].vp_x1 != 39) { FAIL("setup: first define did not take"); return; }
     feed_script(&s, &ctx, "!|2P100050A0U0000|");
-    if (s.ports[1].vp_x1 == 10)
+    if (s.ports[1].vp_x1 == 9)
         PASS();
     else
         FAIL("2P refused to redefine -- bit 3 still protecting");
@@ -2717,6 +4427,120 @@ static void test_l2_port_delete(void) {
         PASS();
     else
         FAIL("2p did not deallocate");
+}
+
+static void test_port_lifecycle_driver_states(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("port lifetime wire sequences match native allocation/protection/selection");
+    for (size_t i = 0; i < sizeof(port_lifecycle_fixtures) / sizeof(port_lifecycle_fixtures[0]); i++) {
+        uint64_t allocated = 0, protected_ports = 0;
+        if (port_lifecycle_fixtures[i].reset) {
+            init_fixture(&s, &ctx);
+            feed_script(&s, &ctx, "!|2P100002S1Y00020000|");
+        }
+        feed_script(&s, &ctx, port_lifecycle_fixtures[i].wire);
+        for (int p = 0; p < RIP_MAX_PORTS; p++) {
+            if (s.ports[p].allocated) allocated |= UINT64_C(1) << p;
+            if (s.ports[p].flags & RIP_PORT_FLAG_PROTECTED) protected_ports |= UINT64_C(1) << p;
+        }
+        if (s.active_port != port_lifecycle_fixtures[i].active ||
+            allocated != port_lifecycle_fixtures[i].allocated ||
+            protected_ports != port_lifecycle_fixtures[i].protected_ports) {
+            printf("step=%u wire=%s ", (unsigned)i, port_lifecycle_fixtures[i].wire);
+            FAIL("port membership, protection or selection differs from driver"); return;
+        }
+    }
+    PASS();
+}
+
+static void test_port_delete_all_query_and_destination_state(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("delete-all clears removed queries and preserves selected style");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|2s100|1\x1b" "3100one|2s200|1\x1b" "3200two|c05|"
+                          "2s201|2s300|1\x1b" "3300three|c07|2p0200|");
+    if (s.active_port != 2 || s.draw_color != 7 || s.ports[1].allocated || s.ports[3].allocated ||
+        !s.ports[0].allocated || !s.ports[2].allocated ||
+        rip_trigger_query(&s, 3, 1) || rip_trigger_query(&s, 3, 3) ||
+        !rip_trigger_query(&s, 3, 2) || tx_len != 3 || memcmp(tx_capture, "two", 3)) {
+        FAIL("bulk deletion lost protected state or retained removed queries"); return;
+    }
+    /* Deleting and selecting the same slot must recreate a fresh full-screen port. */
+    feed_script(&s, &ctx, "!|2s202|2p2200|");
+    if (s.active_port != 2 || !s.ports[2].allocated || s.draw_color != 7 ||
+        s.vp_x0 != 0 || s.vp_y0 != 0 || s.vp_x1 != 639 || s.vp_y1 != 399 ||
+        rip_trigger_query(&s, 3, 2)) {
+        FAIL("same-slot destination did not recreate a clean default port"); return;
+    }
+    feed_script(&s, &ctx, "!|2p00|J1S|2p2a00|2pa000|");
+    if (s.active_port != 2 || !s.ports[2].allocated) {
+        FAIL("truncated or base-64 out-of-range deletion changed state"); return;
+    }
+    PASS();
+}
+
+static void test_active_port_redefine_applies_viewport(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("active redefinition applies its stored viewport and preserves drawing style");
+    for (int flag = 0; flag <= 2; flag += 2) {
+        char redefine[] = "!|2P10K0U1E1O00000000|";
+        init_fixture(&s, &ctx);
+        feed_script(&s, &ctx, "!|2P100000A0A00020000|c05|S0109|k03|W01|");
+        s.font_id = 2; s.font_size = 3; s.font_dir = 1;
+        s.font_hjust = 1; s.font_vjust = 2; s.font_attrib = 5;
+        s.line_pattern = 0xA5A5; s.line_thick = 3;
+        redefine[16] = (char)('0' + flag);
+        feed_script(&s, &ctx, redefine);
+        const rip_port_t *p = &s.ports[1];
+        if (s.active_port != 1 || s.vp_x0 != p->vp_x0 || s.vp_y0 != p->vp_y0 ||
+            s.vp_x1 != p->vp_x1 || s.vp_y1 != p->vp_y1 ||
+            draw_get_clip_x0() != p->vp_x0 || draw_get_clip_y0() != p->vp_y0 ||
+            draw_get_clip_x1() != p->vp_x1 || draw_get_clip_y1() != p->vp_y1) {
+            FAIL("active or applied viewport still describes the old port"); return;
+        }
+        /* Check persistence through the portable port-state mirror as well. */
+        feed_script(&s, &ctx, "!|2s000|2s100|");
+        if (s.draw_color != 5 || s.fill_color != 9 || s.back_color != 3 || s.write_mode != 1 ||
+            s.font_id != 2 || s.font_size != 3 || s.font_dir != 1 ||
+            s.font_hjust != 1 || s.font_vjust != 2 || s.font_attrib != 5 ||
+            s.line_pattern != 0xA5A5 || s.line_thick != 3) {
+            FAIL("redefinition reset or failed to retain the active style"); return;
+        }
+        /* These points distinguish the old and new viewport without claiming
+         * driver geometry parity for the existing inclusive port definition. */
+        draw_set_write_mode(DRAW_MODE_COPY); draw_set_color(6);
+        draw_pixel(5, 5); draw_pixel(25, 40);
+        if (fb[5 * W + 5] != 0 || fb[40 * W + 25] != 6) {
+            FAIL("drawing used the stale viewport"); return;
+        }
+    }
+    PASS();
+}
+
+static void test_active_port_redefine_resets_position(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("active redefinition resets position with either flag and preserves refused state");
+    for (int flag = 0; flag < 4; flag++) {
+        char redefine[] = "!|2P10K0U1E1O00000000|";
+        init_fixture(&s, &ctx);
+        feed_script(&s, &ctx, "!|2s100|c05|m1117|");
+        redefine[16] = (char)('0' + flag);
+        feed_script(&s, &ctx, redefine);
+        if (s.draw_x || s.draw_y || s.ports[1].draw_x || s.ports[1].draw_y) {
+            FAIL("old drawing position was saved back into the redefined port"); return;
+        }
+        feed_script(&s, &ctx, "!|2s000|2s100|");
+        if (s.draw_x || s.draw_y) { FAIL("reset position did not survive switching"); return; }
+        feed_script(&s, &ctx, "!|m1117|2s101|");
+        rip_port_t before = s.ports[1];
+        int16_t x = s.draw_x, y = s.draw_y;
+        feed_script(&s, &ctx, redefine);
+        if (memcmp(&before, &s.ports[1], sizeof(before)) || s.draw_x != x || s.draw_y != y ||
+            s.vp_x0 != before.vp_x0 || s.vp_y0 != before.vp_y0) {
+            FAIL("refused redefinition changed the protected port"); return;
+        }
+    }
+    PASS();
 }
 
 static void test_l2_port_switch_changes_active(void) {
@@ -2913,10 +4737,56 @@ static void test_l2_alpha_preserves_write_mode(void) {
     draw_set_color(expected);
     feed_script(&s, &ctx, "!|2900000101050F|");
     feed_script(&s, &ctx, "!|X0K0K|");
-    if (draw_get_pixel(20, 22) == 0)
+    /* The destination is the raw byte 0xFF. Only a white pen at the
+     * default palette base XORs that byte to zero. */
+    if (draw_get_color() == expected && draw_get_pixel(20, 22) == (0xFF ^ expected))
         PASS();
     else
         FAIL("29 alpha blend leaked COPY mode or temporary color");
+}
+
+static void test_offscreen_scene_dimensions(void) {
+    static uint8_t storage[1201824 + 2];
+    rip_state_t s; comp_context_t ctx;
+    TEST("FONTS and SPECLEFX sizes, high coordinates, large transfer and reset");
+    init_fixture(&s, &ctx);
+    storage[0] = storage[sizeof(storage)-1] = 0x75;
+    if (rip_set_port_storage(&s, fb, 1) || rip_set_port_storage(&s, NULL, 1) ||
+        rip_set_port_storage(&s, storage, 0) ||
+        !rip_set_port_storage(&s, storage + 1, sizeof(storage) - 2)) {
+        FAIL("buffer contract"); return;
+    }
+    feed_script(&s, &ctx, "!|2P10000ZK7200010000|2s100|c05|XZJ00|");
+    if (s.ports[1].pixel_width != 1280 || s.ports[1].pixel_height != 290 ||
+        storage[1280] != s.palette[5] || fb[0]) {
+        FAIL("FONTS far edge lost"); return;
+    }
+    feed_script(&s, &ctx, "2p1000|2P10000Q04K0001|2P20000Q0QO0001|");
+    if (s.ports[1].pixel_width != 936 || s.ports[1].pixel_height != 187 ||
+        s.ports[2].pixels != storage + 1 + 936*187 ||
+        s.ports[2].pixel_width != 936 || s.ports[2].pixel_height != 1097) {
+        FAIL("SPECLEFX surfaces did not fit the exact budget"); return;
+    }
+    /* All-zero source and destination scale 640x400 into 936x1097.
+     * This exceeds clipboard capacity. Distinct surfaces need only one row. */
+    memset(fb, 0x43, sizeof(fb));
+    feed_script(&s, &ctx, "2C" "000000000" "200000000" "000000|");
+    for (size_t i = 1 + 936*187; i < sizeof(storage)-1; ++i)
+        if (storage[i] != 0x43) { FAIL("large scaled transfer incomplete"); return; }
+    feed_script(&s, &ctx, "2C" "200000000" "200000000" "400000|");
+    if (storage[sizeof(storage)-2] != 0xBC) { FAIL("large same-port ROP"); return; }
+    feed_script(&s, &ctx, "2C" "200000000" "200000000" "400000|");
+    feed_script(&s, &ctx, "2s200|*|");
+    if (s.active_port || draw_get_fb() != fb || storage[0] != 0x75 ||
+        storage[sizeof(storage)-1] != 0x75 || storage[sizeof(storage)-2] != 0x43) {
+        FAIL("window reset used the wrong device"); return;
+    }
+    feed_script(&s, &ctx, "2s100|");
+    rip_init_first(&s);
+    if (draw_get_fb() != fb || s.port_storage || s.ports[1].pixels) {
+        FAIL("reinitialization left the old target bound"); return;
+    }
+    PASS();
 }
 
 static void test_l2_port_copy_scales_destination_rect(void) {
@@ -2927,7 +4797,7 @@ static void test_l2_port_copy_scales_destination_rect(void) {
     init_fixture(&s, &ctx);
     draw_set_color(55);
     draw_rect(2, 2, 1, 2, true);
-    feed_script(&s, &ctx, "!|2C00202020200K0K0M0M0|");
+    feed_script(&s, &ctx, "!|2C00202030400K0K0N0N0|");
     if (draw_get_pixel(20, 22) == 55 &&
         draw_get_pixel(22, 25) == 55)
         PASS();
@@ -2975,7 +4845,7 @@ static void test_port_switch_restores_pattern_back_color(void) {
     feed_script(&s, &ctx, "!|2s100|");
     feed_script(&s, &ctx, "!|2s000|");
     feed_script(&s, &ctx, "!|B05050F0F|");
-    if (draw_get_pixel(10, 5) == 243)
+    if (draw_get_pixel(10, 6) == RIPLIB_PALETTE_BASE + 3)
         PASS();
     else
         FAIL("port restore used fill_color as patterned-fill background");
@@ -2985,14 +4855,14 @@ static void test_port_switch_restores_custom_line_pattern(void) {
     rip_state_t s;
     comp_context_t ctx;
 
-    TEST("port restore keeps custom line pattern");
+    TEST("style restore keeps custom line pattern across ports");
     init_fixture(&s, &ctx);
     feed_script(&s, &ctx, "!|c0F|");
     feed_script(&s, &ctx, "!|=041BEO01|"); /* user_pat 0xF000: first 4 pixels on */
     feed_script(&s, &ctx, "!|2P1000A140U00|");
     feed_script(&s, &ctx, "!|2s100|");
-    feed_script(&s, &ctx, "!|=01000001|"); /* unrelated temporary port style */
-    feed_script(&s, &ctx, "!|2s000|");
+    feed_script(&s, &ctx, "!|2Y100|=01000001|"); /* separate graphics style */
+    feed_script(&s, &ctx, "!|2s000|2Y000|");
     feed_script(&s, &ctx, "!|L0A0A140A|");
 
     if (draw_get_pixel(10, 11) != 0 &&
@@ -3355,15 +5225,15 @@ static void test_font_load_resolves_path_and_case(void) {
         FAIL("1O did not strip path/lowercase to SANS font");
 }
 
-/* COVERAGE: rip_clipboard_store_pixels. 1I LOAD_ICON with the
- * clipboard flag set must mirror the loaded icon into s->clipboard. */
+/* LOAD_ICON captures the displayed rectangle into its expanded clipboard. */
 static void test_load_icon_clipboard_flag_stores_pixels(void) {
     rip_state_t s;
     comp_context_t ctx;
     static const uint8_t px[4] = { 1, 2, 3, 4 };
     uint8_t *cached;
 
-    TEST("1I clipboard flag stores icon pixels in clipboard");
+    static const uint8_t captured[9] = {1,2,2,3,4,4,3,4,4};
+    TEST("1I clipboard flag captures expanded displayed pixels");
     init_fixture(&s, &ctx);
     cached = (uint8_t *)psram_arena_alloc(&s.psram_arena, 4);
     if (!cached) { FAIL("setup: arena alloc"); return; }
@@ -3375,9 +5245,9 @@ static void test_load_icon_clipboard_flag_stores_pixels(void) {
     /* 1I  x:00 y:00 mode:00 clip:1 res:00 name:FOO */
     feed_script(&s, &ctx, "!|1I000000100FOO|");
     if (s.clipboard.valid &&
-        s.clipboard.width == 2 && s.clipboard.height == 2 &&
+        s.clipboard.width == 3 && s.clipboard.height == 3 &&
         s.clipboard.data &&
-        memcmp(s.clipboard.data, px, 4) == 0)
+        memcmp(s.clipboard.data, captured, sizeof(captured)) == 0)
         PASS();
     else
         FAIL("clipboard not populated from 1I clipboard flag");
@@ -3393,13 +5263,12 @@ static void test_global_mouse_event_dispatches(void) {
     TEST("rip_mouse_event_ext routes through g_rip_state");
     init_fixture(&s, &ctx);
     rip_init_first(&s);
-    /* Define mouse region #0 at (10,10)-(50,50) hotkey=0 flags=0
-     * host="X".  Expect "X\r" pushed to TX on a click inside. */
+    /* This field requests one printable byte only. */
     feed_script(&s, &ctx, "!|1M000A0A1E1E0000000X|");
     if (s.num_mouse_regions != 1) { FAIL("setup: 1M missed"); return; }
     tx_reset();
     rip_mouse_event_ext(20, 20, true);
-    if (tx_len == 2 && memcmp(tx_capture, "X\r", 2) == 0)
+    if (tx_len == 1 && tx_capture[0] == 'X')
         PASS();
     else
         FAIL("rip_mouse_event_ext did not dispatch host string");
@@ -3517,6 +5386,61 @@ static void test_l0_write_mode_W(void) {
     if (s.write_mode == 3) PASS(); else FAIL("|W did not set write_mode");
 }
 
+static void test_rejected_write_modes_preserve_style(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|W rejects out-of-range modes before narrowing");
+    init_fixture(&s, &ctx);
+    const char *bad[] = {"05", "74", "75", "78", "ZZ"};
+    for (size_t i = 0; i < sizeof(bad)/sizeof(bad[0]); i++) {
+        char wire[32];
+        snprintf(wire, sizeof(wire), "!|W03|W%s|", bad[i]);
+        feed_script(&s, &ctx, wire);
+        if (s.write_mode != 3) { FAIL("invalid |W replaced AND"); return; }
+    }
+    PASS();
+}
+
+static void test_rejected_line_styles_preserve_state(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|= validates selector, style and user mask as one change");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|=32000103|");
+    if (s.line_off_draw != 3 || s.line_style != 2) { FAIL("valid selector 3 refused"); return; }
+    unsigned pattern = s.line_pattern, thick = s.line_thick;
+    const char *bad[] = {"!|=05000101|", "!|=41000102|", "!|=04000003|"};
+    for (size_t i = 0; i < sizeof(bad)/sizeof(bad[0]); i++) {
+        feed_script(&s, &ctx, bad[i]);
+        if (s.line_style != 2 || s.line_off_draw != 3 ||
+            s.line_pattern != pattern || s.line_thick != thick) {
+            FAIL("malformed |= changed the current style"); return;
+        }
+    }
+    feed_script(&s, &ctx, "!|=04000100|");
+    if (s.line_style == 4 && s.line_thick == 1) PASS();
+    else FAIL("valid user pattern or minimum thickness refused");
+}
+
+static void test_region_text_rejects_extra_values(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|1t values above one neither paint nor advance the text block");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1T0000141400|1t2NO|1tZNO|");
+    if (!s.text_block.active || s.text_block.cur_y != 0) { FAIL("invalid line advanced"); return; }
+    feed_script(&s, &ctx, "!|1t1YES|");
+    if (s.text_block.cur_y == 16) PASS(); else FAIL("valid line refused");
+}
+
+static void test_paste_checks_trailing_digit(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|1P gates on its last digit independently of the paste mode");
+    init_fixture(&s, &ctx);
+    draw_set_color(0xAA);
+    draw_pixel(3, 3);
+    feed_script(&s, &ctx, "!|1C030305050|1P0U0U005|1P0V0U004|");
+    if (draw_get_pixel(30, 34) == 0 && draw_get_pixel(31, 34) == 0xAA) PASS();
+    else FAIL("wrong |1P trailing digit boundary");
+}
+
 static void test_l0_line_style_eq(void) {
     rip_state_t s; comp_context_t ctx;
     TEST("|= sets line style and thickness");
@@ -3566,14 +5490,14 @@ static void test_l0_set_palette_Q(void) {
     TEST("|Q sets full 16-entry palette");
     init_fixture(&s, &ctx);
     memset(palette, 0, sizeof(palette));
-    /* 16 EGA64 indices, each 2 chars.  Use "01" through "0G" (=16). */
+    /* EGA64 indices 1..9, then seven copies of 2. Check all 16 slots. */
+    static const uint16_t rgb565[] = {
+        0x0015, 0x0540, 0x0555, 0xA800, 0xA815, 0xAD40, 0xAD55, 0x000A,
+        0x001F, 0x0540, 0x0540, 0x0540, 0x0540, 0x0540, 0x0540, 0x0540
+    };
     feed_script(&s, &ctx,
         "!|Q01020304050607080902020202020202|");
-    /* palette_slot(0)..(15) = 240..255 should now hold values != 0 for ega64 idx 1+ */
-    int populated = 0;
-    for (int i = 240; i < 256; i++)
-        if (palette[i] != 0) populated++;
-    if (populated >= 8) PASS();
+    if (!memcmp(palette + RIPLIB_PALETTE_BASE, rgb565, sizeof(rgb565))) PASS();
     else FAIL("|Q did not write palette entries");
 }
 
@@ -4250,8 +6174,8 @@ static void test_level1_kill_enclosed_mouse_fields(void) {
     TEST("|1k honours its flags field (0 = kill nothing, 1 = contained)");
     init_fixture(&s, &ctx);
     /* two fields: one inside (10,10)-(50,50), one well outside */
-    feed_script(&s, &ctx, "!|1M0A0A1414000000inside|\r\n");
-    feed_script(&s, &ctx, "!|1M64646E6E000000outside|\r\n");
+    feed_script(&s, &ctx, "!|1M000A0A14140000000inside|\r\n");
+    feed_script(&s, &ctx, "!|1M0064646E6E0000000outside|\r\n");
     if (s.num_mouse_regions != 2) { FAIL("setup: expected two regions"); return; }
     /* flags=0 must kill NOTHING — the TeleGrafix reference is explicit that
      * one of 1/2/4 must be supplied for any field to be deleted. */
@@ -4358,6 +6282,69 @@ static void test_l0_one_palette_rejects_out_of_range(void) {
     }
 }
 
+static void test_l0_font_alignment(void) {
+    /* RIPtel slot 74, then the default font placement path (0x415B5).
+     * At (100,70) the device anchor is (100,80). The six letters occupy
+     * 48 pixels. CP437 A has ink in columns 1..6 and rows 2..13.
+     * Only the alignment is driver-derived, not those bitmap metrics. */
+    static const struct {
+        const char *script;
+        int left, top;
+    } cases[] = {
+        {"!|c0F|Y00000100|@2S1YAAAAAA|", 100, 80}, /* default left/top */
+        {"!|c0F|Y00000109|@2S1YAAAAAA|", 100, 80}, /* explicit left/top */
+        {"!|c0F|Y00000102|@2S1YAAAAAA|",  52, 80}, /* right */
+        {"!|c0F|Y00000104|@2S1YAAAAAA|",  76, 80}, /* center */
+        {"!|c0F|Y0000010G|@2S1YAAAAAA|", 100, 64}, /* bottom */
+        {"!|c0F|Y0000010W|@2S1YAAAAAA|", 100, 66}, /* baseline */
+        {"!|c0F|Y0000011S|@2S1YAAAAAA|", 100, 72}, /* middle */
+        {"!|c0F|Y00000100|m0000|TAAAAAA|", 0, 0}  /* top row remains visible */
+    };
+    rip_state_t s; comp_context_t ctx;
+    TEST("|Y default and explicit font-0 anchors match RIPtel");
+    init_fixture(&s, &ctx);
+    for (size_t i = 0; i < sizeof(cases) / sizeof(cases[0]); ++i) {
+        int x0, y0, x1, y1;
+        memset(fb, 0, sizeof(fb));
+        feed_script(&s, &ctx, cases[i].script);
+        painted_bbox(&x0, &y0, &x1, &y1);
+        if (x0 != cases[i].left + 1 || x1 != cases[i].left + 46 ||
+            y0 != cases[i].top + 2 || y1 != cases[i].top + 13) {
+            FAIL(cases[i].script);
+            return;
+        }
+    }
+    PASS();
+}
+
+static void test_l0_font_conflicting_flags(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|Y conflicting flags reject the entire style change");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|Y00000109|Y01000403|Y0200050O|");
+    if (s.font_id == 0 && s.font_size == 1 && s.font_hjust == 0 && s.font_vjust == 2)
+        PASS();
+    else
+        FAIL("expected left/top font 0 after conflicting horizontal and vertical flags");
+}
+
+static void test_l0_font_arguments_before_narrowing(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|Y validates both digits before conversion to an 8-bit style");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|Y0000011U|"); /* right/middle */
+    /* 74 = 256 and 75 = 257 in base 36. None may wrap to 0 or 1. */
+    const char *commands[] = {"Y74000100|", "Y00740100|", "Y00007500|"};
+    for (size_t i = 0; i < sizeof(commands)/sizeof(commands[0]); i++) {
+        feed_script(&s, &ctx, commands[i]);
+        if (s.font_id != 0 || s.font_dir != 0 || s.font_size != 1 ||
+            s.font_hjust != 2 || s.font_vjust != 1) {
+            FAIL(commands[i]); return;
+        }
+    }
+    PASS();
+}
+
 static void test_l0_font_style_rejects_bad_font_number(void) {
     rip_state_t s; comp_context_t ctx;
     TEST("|Y rejects a font number above 10 (D-21)");
@@ -4434,11 +6421,9 @@ static void test_preproc_unknown_directive_passes_through(void) {
  * Not all thirteen are testable, and the ones that are not are listed
  * in 14.2.3 rather than given a test that proves nothing.  Where the two
  * readings describe the SAME wire bytes and differ only in how they name
- * a reserved span -- '|1M's res:2+res:3 against res:5, '|1T's res:1+res:1
- * against res:2 -- there is no behaviour to observe, because RIPlib reads
- * neither field.  A test there would assert its own fixture.  What IS
- * testable in those cases is the total width, which is what a consumer
- * actually depends on, so that is what is pinned.
+ * a reserved span (e.g. '|1T's res:1+res:1 against res:2), only the
+ * total width matters. For '|1M' the RIPtel hotkey is also observable
+ * when the first pair of the five 1.54 reserved digits is nonzero.
  * ──────────────────────────────────────────────────────────────────── */
 
 /* 14.2.1 -- TOTALS DIFFER.  These seven desynchronise a consumer that
@@ -5005,18 +6990,48 @@ static void test_ext_one_drawing_palette_d_rejects_bad_bits(void) {
  * D-1.  This test previously asserted the pre-correction behaviour. */
 static void test_ext_font_attrib_q(void) {
     rip_state_t s; comp_context_t ctx;
-    TEST("|q sets font attribute flags");
+    TEST("|q accumulates all mask combinations on a non-system font");
     init_fixture(&s, &ctx);
-    feed_script(&s, &ctx, "!|q03|");        /* attrib=03 (bold+italic) */
-    if (s.font_attrib == 3) PASS();
-    else FAIL("|q did not set font_attrib");
+    feed_script(&s, &ctx, "!|Y01000100|\r\n");
+    for (unsigned prior = 0; prior < 16; ++prior) {
+        for (unsigned mask = 0; mask < 16; ++mask) {
+            char wire[] = "!|q00|\r\n";
+            wire[4] = "0123456789ABCDEF"[mask];
+            s.font_attrib = (uint8_t)prior;
+            feed_script(&s, &ctx, wire);
+            if (s.font_attrib != (prior | mask)) {
+                FAIL("|q lost existing bits or ignored an input bit"); return;
+            }
+        }
+    }
+    PASS();
+}
+
+static void test_font_attrib_scope(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|q respects the selected font, style protection and reset");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|q03|");
+    if (s.font_attrib) { FAIL("system font accepted attributes"); return; }
+    feed_script(&s, &ctx, "2Y100|Y01000100|q04|q08|q00|");
+    if (s.font_attrib != 12) { FAIL("zero mask cleared the accumulated style"); return; }
+    feed_script(&s, &ctx, "2Y101|q01|2Y000|");
+    if (s.font_attrib) { FAIL("attribute leaked to style zero"); return; }
+    feed_script(&s, &ctx, "2Y100|");
+    if (s.font_attrib != 12) { FAIL("protected style changed"); return; }
+    feed_script(&s, &ctx, "2Y102|Y00000100|q02|");
+    if (s.font_id || s.font_attrib != 12) { FAIL("system font changed the saved mask"); return; }
+    feed_script(&s, &ctx, "*|");
+    if (!s.font_attrib) PASS();
+    else FAIL("window reset retained the active mask");
 }
 
 static void test_ext_font_attrib_q_range(void) {
     rip_state_t s; comp_context_t ctx;
     TEST("|q ignores out-of-range attribute (driver rejects > 0x0F)");
     init_fixture(&s, &ctx);
-    feed_script(&s, &ctx, "!|q05|\r\n");
+    feed_script(&s, &ctx, "!|Y01000100|q05|\r\n");
+    feed_script(&s, &ctx, "!|q0G|q76|\r\n"); /* 16 or 258 must not truncate to 0 or 2 */
     feed_script(&s, &ctx, "!|q0Z|\r\n");    /* 35 > 15 -> invalid, ignored */
     if (s.font_attrib == 5) PASS();
     else FAIL("|q accepted an out-of-range attribute");
@@ -5116,7 +7131,7 @@ static void test_world_frame_f_not_font_attrib(void) {
     rip_state_t s; comp_context_t ctx;
     TEST("|f no longer corrupts font_attrib (regression: D-1)");
     init_fixture(&s, &ctx);
-    feed_script(&s, &ctx, "!|q0A|\r\n");    /* set a known attribute */
+    feed_script(&s, &ctx, "!|Y01000100|q0A|\r\n"); /* set a known attribute */
     feed_script(&s, &ctx, "!|fZKQO|\r\n");  /* a real corpus prologue */
     if (s.font_attrib == 0x0A) PASS();
     else FAIL("|f overwrote font_attrib");
@@ -5678,8 +7693,8 @@ static void test_state_stack_pop_reapplies_fill_style(void) {
     feed_script(&s, &ctx, "!|~|");
     feed_script(&s, &ctx, "!|B05050F0F|");
 
-    if (draw_get_pixel(10, 5) == s.palette[3] &&
-        draw_get_pixel(10, 6) == s.palette[4])
+    if (draw_get_pixel(10, 6) == s.palette[3] &&
+        draw_get_pixel(10, 5) == s.palette[4])
         PASS();
     else
         FAIL("|~ left temporary fill pattern/back color active");
@@ -6311,7 +8326,727 @@ static void test_block_transfer_commands(void) {
     else FAIL("batch download announcement failed");
 }
 
+
+static void test_session_radix_and_fixed_exceptions(void) {
+    rip_state_t a,b; comp_context_t ctx;
+    TEST("session radix reaches all levels and preserves fixed-base commands");
+    init_fixture(&a,&ctx); init_fixture(&b,&ctx);
+    feed_script(&a,&ctx,"!|J1S|f0a0A|N010a|3D000a|");
+    feed_script(&b,&ctx,"!|f0a0A|");
+    if(a.mega_base!=64 || a.world_w!=36 || b.world_w!=10 || rip_take_delay(&a)!=36) {
+        FAIL("radix leaked between sessions or fixed-base decoding changed"); return;
+    }
+    feed_script(&a,&ctx,"!|2P10a000b0A00000000|");
+    if(!a.ports[1].allocated || a.ports[1].vp_x0!=36 || a.ports[1].vp_x1!=36) {
+        FAIL("Level 2 ignored base 64"); return;
+    }
+    feed_script(&a,&ctx,"!|J10|f0a0A|");
+    if(a.mega_base!=36 || a.world_w!=10) { FAIL("J cannot restore base 36"); return; }
+    PASS();
+}
+
+static void test_radix_negotiated_widths(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("base-64 coordinate normalization preserves lowercase digit values");
+    init_fixture(&s,&ctx);
+    feed_script(&s,&ctx,"!|J1S|n3000|c0F|X00a000|");
+    if(draw_get_pixel(36,0)!=s.palette[15] || draw_get_pixel(10,0)!=0) { FAIL("width normalization used base 36"); return; }
+    PASS();
+}
+
+static void test_level9_dispatch_and_aliases(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("literal level 9 dispatch is separate from level 3 delay");
+    init_fixture(&s,&ctx);
+    feed_script(&s,&ctx,"!|9G00000000https://example.com/nine|3D000a|9D0000literal|");
+    if(strcmp(s.goto_url,"https://example.com/nine") || rip_take_delay(&s)!=10 || tx_len) {
+        FAIL("level 9 routing collided with delay or emitted host text"); return;
+    }
+    feed_script(&s,&ctx,"!|9\x1b" "01020000demo.icn<>|9U010000|");
+    if(!s.block_transfer.pending || strcmp(s.block_transfer.filename,"demo.icn") || s.encoded_stream_type!=1) {
+        FAIL("driver level-9 services were not accepted"); return;
+    }
+    feed_script(&s,&ctx,"!|9U020000|3G00000000https://example.com/alias|");
+    if(s.encoded_stream_type!=1 || strcmp(s.goto_url,"https://example.com/alias")) {
+        FAIL("invalid stream type accepted or old alias broken"); return;
+    }
+    PASS();
+}
+
+static void test_deferred_queries_and_protection(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("query definitions defer output and respect target-slot protection");
+    init_fixture(&s,&ctx);
+    strcpy(s.app_vars[0],"first"); strcpy(s.app_vars[1],"second");
+    feed_script(&s,&ctx,"!|2P100000A0A00000000|1\x1b" "3100$APP0$|");
+    if(tx_len || !s.port_query[1].text) { FAIL("definition sent immediately or was dropped"); return; }
+    s.ports[1].flags |= RIP_PORT_FLAG_PROTECTED;
+    feed_script(&s,&ctx,"!|1\x1b" "3100$APP1$|1\x1b" "3200$APP1$|");
+    if(s.port_query[2].text || !rip_trigger_query(&s,3,1) || tx_len!=5 || memcmp(tx_capture,"first",5)) {
+        FAIL("protected/nonexistent target accepted a query"); return;
+    }
+    tx_reset(); s.rip2_state.protected_text_window=1;
+    feed_script(&s,&ctx,"!|1\x1b" "4000$APP1$|");
+    if(s.text_query[0].text) { FAIL("protected text window accepted query"); return; }
+    s.rip2_state.protected_text_window=0;
+    feed_script(&s,&ctx,"!|1\x1b" "4000$APP1$|");
+    if(tx_len || !rip_trigger_query(&s,4,0) || tx_len!=6 || memcmp(tx_capture,"second",6)) {
+        FAIL("valid text-window query did not defer"); return;
+    }
+    s.ports[1].flags &= (uint8_t)~RIP_PORT_FLAG_PROTECTED;
+    feed_script(&s,&ctx,"!|2p1000000|2P100000A0A00000000|");
+    if(rip_trigger_query(&s,3,1)) { FAIL("recreated port inherited old query"); return; }
+    rip_session_reset(&s);
+    if(rip_trigger_query(&s,3,1) || rip_trigger_query(&s,4,0)) { FAIL("query survived arena reset"); return; }
+    PASS();
+}
+
+static void test_query_templates_and_mouse_events(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("query templates expand on the event and conditionals never leak text");
+    init_fixture(&s,&ctx); strcpy(s.app_vars[0],"old");
+    feed_script(&s,&ctx,"!|1\x1b" "1000Hello $APP0$^m|");
+    strcpy(s.app_vars[0],"new"); rip_mouse_event_state(&s,5,5,true);
+    if(tx_len!=10 || memcmp(tx_capture,"Hello new\r",10)) { FAIL("floating viewport query was not deferred"); return; }
+    tx_reset();
+    feed_script(&s,&ctx,"!|1\x1b" "0000<<IF 0>>wrong<<ELSE>>right<<ENDIF>>|");
+    if(tx_len!=5 || memcmp(tx_capture,"right",5)) { FAIL("conditional template leaked markers or false branch"); return; }
+    tx_reset();
+    feed_script(&s,&ctx,"!|1\x1b" "0000<<IF 1>>unterminated|");
+    if(tx_len) { FAIL("malformed template sent a partial response"); return; }
+    PASS();
+}
+
+
+static void test_driver_fill_masks(void) {
+    static const uint8_t rows[10][8] = {
+        {255,255,0,0,255,255,0,0}, {1,2,4,8,16,32,64,128},
+        {224,193,131,7,14,28,56,112}, {240,120,60,30,15,135,195,225},
+        {165,210,105,180,90,45,150,75}, {255,136,136,136,255,136,136,136},
+        {129,66,36,24,24,36,66,129}, {204,51,204,51,204,51,204,51},
+        {128,0,8,0,128,0,8,0}, {136,0,34,0,136,0,34,0}
+    };
+    rip_state_t s; comp_context_t ctx;
+    TEST("all ten patterned brushes match the DLL's 640 literal mask bits");
+    init_fixture(&s,&ctx);
+    for (int p=0;p<10;++p) {
+        char wire[32]; snprintf(wire,sizeof(wire),"!|k03|S0%c04|B00000707|","23456789AB"[p]);
+        feed_script(&s,&ctx,wire);
+        for (int y=0;y<8;++y) for (int x=0;x<8;++x) {
+            uint8_t want=s.palette[(rows[p][y] & (0x80>>x)) ? 4 : 3];
+            if(draw_get_pixel((int16_t)x,(int16_t)y)!=want) { FAIL("brush mask differs"); return; }
+        }
+    }
+    PASS();
+}
+
+static void test_load_icon_rop_and_stretch(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("load-icon ROP uses args[3]; stretch scales native logical dimensions");
+    init_fixture(&s,&ctx);
+    uint8_t *pixels=psram_arena_alloc(&s.psram_arena,14);
+    if(!pixels) { FAIL("fixture allocation"); return; }
+    memset(pixels,5,14);
+    if(!rip_icon_cache_pixels(&s.icon_state,"MASK",4,pixels,2,7)) { FAIL("cache fixture"); return; }
+    feed_script(&s,&ctx,"!|1I000010000MASK|"); /* args[2]=1, ROP=COPY */
+    if(draw_get_pixel(0,0)!=5 || draw_get_pixel(0,7)!=0) { FAIL("native icon or ROP field wrong"); return; }
+    feed_script(&s,&ctx,"!|1I000001010MASK|"); /* ROP=XOR, stretch=1 */
+    if(draw_get_pixel(0,0)!=0 || draw_get_pixel(0,7)!=5 || draw_get_pixel(0,8)!=0) {
+        FAIL("XOR or logical stretch wrong"); return;
+    }
+    PASS();
+}
+
+static bool field_key_is(rip_state_t *s, uint8_t key, bool reverse,
+                         rip_field_key_kind_t kind, int index) {
+    rip_field_key_result_t event = rip_field_key_state(s, key, reverse);
+    return event.kind == kind && event.index == index;
+}
+
+static void test_field_key_lookup(void) {
+    /* Mirror the key matrix in scripts/dll-mouse-field-fixtures.py.
+     * |1M and |1U share lookup but encode their flags in different places. */
+    static const struct {
+        const char *key;
+        char flags;
+        const char *hits, *misses;
+    } cases[] = {
+        {"2G", '0', "Xx", "\r\x1bJ"},      /* X = 88 */
+        {"3C", '0', "", "Xx"},             /* stored lowercase x = 120 */
+        {"00", '2', "\r", "\x1bX"},
+        {"00", '4', "\x1b", "\rX"},
+        {"2G", '6', "\r\x1bx", "J"},
+        {"73", '0', "\r\x1bJx", ""}       /* wildcard = 255 */
+    };
+    rip_state_t s; comp_context_t ctx;
+    TEST("keyboard lookup matches both field types and returns raw commands without output");
+    init_fixture(&s, &ctx);
+    if (!field_key_is(NULL, 'X', false, RIP_FIELD_KEY_PASS, -1) ||
+        !field_key_is(&s, '\t', false, RIP_FIELD_KEY_PASS, -1)) {
+        FAIL("absent field consumed a key"); return;
+    }
+    for (int button = 0; button < 2; ++button) {
+        for (size_t j = 0; j < sizeof(cases)/sizeof(cases[0]); ++j) {
+            char scene[96];
+            if (button)
+                snprintf(scene, sizeof(scene), "!|1K|1U0A0A1414%s%c0<>Label<>BTN^M|\r\n",
+                         cases[j].key, cases[j].flags);
+            else
+                snprintf(scene, sizeof(scene), "!|1K|1M000A0A1414%c0%s000TXT^M|\r\n",
+                         cases[j].flags, cases[j].key);
+            feed_script(&s, &ctx, scene);
+            for (const char *p = cases[j].hits; *p; ++p)
+                if (!field_key_is(&s, (uint8_t)*p, false, RIP_FIELD_KEY_ACTIVATE, 0)) {
+                    FAIL("missing key match"); return;
+                }
+            for (const char *p = cases[j].misses; *p; ++p)
+                if (!field_key_is(&s, (uint8_t)*p, false, RIP_FIELD_KEY_PASS, -1)) {
+                    FAIL("spurious key match"); return;
+                }
+            const rip_mouse_region_t *r = &s.mouse_regions[0];
+            if (s.num_mouse_regions != 1 || !r->active || r->text_len != 5 ||
+                memcmp(r->text, button ? "BTN^M" : "TXT^M", 5) ||
+                s.field_focus != -1 || s.query_hover_field != -1 || tx_len) {
+                FAIL("key lookup altered field, focus, hover or transport"); return;
+            }
+        }
+    }
+    PASS();
+}
+
+static void test_field_key_priority(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("newer wildcard beats explicit key and newer explicit key beats older wildcard");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A1414002G000old|1U0A0A14147300<>All<>any|\r\n");
+    if (!field_key_is(&s, 'X', false, RIP_FIELD_KEY_ACTIVATE, 1) ||
+        !field_key_is(&s, 0, false, RIP_FIELD_KEY_PASS, -1)) {
+        FAIL("newer button priority or null key"); return;
+    }
+    feed_script(&s, &ctx, "!|1M000A0A1414002G000new|1U0A0A1414E700<>Bad<>bad|\r\n");
+    if (s.num_mouse_regions != 3 || !field_key_is(&s, 'x', false, RIP_FIELD_KEY_ACTIVATE, 2) ||
+        !field_key_is(&s, 'Q', false, RIP_FIELD_KEY_ACTIVATE, 1) || tx_len) {
+        FAIL("newer field priority or oversized button key became wildcard"); return;
+    }
+    PASS();
+}
+
+static void test_field_key_policies(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("HKEY and TAB policies are independent and scoped to the session");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1M000A0A14140000000first|1U14141E1E7300<>All<>any|\r\n");
+    if (!field_key_is(&s, '\t', false, RIP_FIELD_KEY_FOCUS, 0) ||
+        !field_key_is(&s, '\r', false, RIP_FIELD_KEY_ACTIVATE, 0) ||
+        !field_key_is(&s, 'z', false, RIP_FIELD_KEY_ACTIVATE, 1)) {
+        FAIL("focused Return priority"); return;
+    }
+    feed_script(&s, &ctx, "!|1\x1b" "0000$hkeyoff$|\r\n");
+    if (!field_key_is(&s, 'z', false, RIP_FIELD_KEY_PASS, -1) ||
+        !field_key_is(&s, '\r', false, RIP_FIELD_KEY_ACTIVATE, 0) ||
+        !field_key_is(&s, '\t', true, RIP_FIELD_KEY_FOCUS, 1)) {
+        FAIL("HKEYOFF also disabled navigation"); return;
+    }
+    feed_script(&s, &ctx, "!|1\x1b" "0000$TabOff$$HKEYON$|\r\n");
+    if (s.field_focus != -1 || !field_key_is(&s, '\t', false, RIP_FIELD_KEY_PASS, -1) ||
+        !field_key_is(&s, '\r', false, RIP_FIELD_KEY_ACTIVATE, 1)) {
+        FAIL("TABOFF left focus, swallowed Tab or disabled hotkeys"); return;
+    }
+    feed_script(&s, &ctx, "!|T$TABON$|\r\n");
+    if (!field_key_is(&s, '\t', true, RIP_FIELD_KEY_FOCUS, 1) || tx_len) {
+        FAIL("TABON failed or policy expansion emitted bytes"); return;
+    }
+    feed_script(&s, &ctx, "!|T$HKEYOFF$$TABOFF$|*|\r\n");
+    if (s.field_hotkeys_enabled || s.field_tab_enabled || s.field_focus != -1) {
+        FAIL("scene reset unexpectedly changed session policies"); return;
+    }
+    rip_session_reset(&s);
+    if (!s.field_hotkeys_enabled || !s.field_tab_enabled || s.field_focus != -1) {
+        FAIL("disconnect leaked previous session policies"); return;
+    }
+    PASS();
+}
+
+static void test_field_focus_lifetime(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("Tab focus survives compaction, drops on removal and stays independent of hover");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1\x1B" "5000E|1\x1B" "6000L|"
+                         "1M000A0A14140000000A|1M001E0A1O140000000B|"
+                         "1M00280A2I140000000C|\r\n");
+    rip_mouse_event_state(&s, 85, 20, false); /* pointer on C */
+    tx_reset();
+    if (!field_key_is(&s, '\t', false, RIP_FIELD_KEY_FOCUS, 0) ||
+        !field_key_is(&s, '\t', false, RIP_FIELD_KEY_FOCUS, 1)) {
+        FAIL("could not focus B"); return;
+    }
+    feed_script(&s, &ctx, "!|1k000014140001|\r\n"); /* remove A */
+    if (s.field_focus != 0 || s.query_hover_field != 1 ||
+        !field_key_is(&s, '\r', false, RIP_FIELD_KEY_ACTIVATE, 0)) {
+        FAIL("B focus or C hover lost during compaction"); return;
+    }
+    feed_script(&s, &ctx, "!|1k1E001O140001|\r\n"); /* remove B */
+    if (s.field_focus != -1 || s.query_hover_field != 0 || tx_len ||
+        !field_key_is(&s, '\r', false, RIP_FIELD_KEY_PASS, -1)) {
+        FAIL("C inherited B focus or keyboard generated mouse events"); return;
+    }
+    const char *const clear[] = {"!|1K|\r\n", "!|T$MKILL$|\r\n", "!|*|\r\n"};
+    for (size_t i = 0; i < sizeof(clear)/sizeof(clear[0]); ++i) {
+        if (!field_key_is(&s, '\t', false, RIP_FIELD_KEY_FOCUS, 0)) {
+            FAIL("failed to refocus"); return;
+        }
+        feed_script(&s, &ctx, clear[i]);
+        feed_script(&s, &ctx, "!|1M000A0A14140000000new|\r\n");
+        if (s.field_focus != -1 || !field_key_is(&s, '\r', false, RIP_FIELD_KEY_PASS, -1)) {
+            FAIL("reused field slot inherited focus"); return;
+        }
+    }
+    PASS();
+}
+
+static void test_field_focus_live_buttons(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("retired buttons lose focus and unchecked toggles remain selectable");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1U0A0A14142G00<>Once<>go|1U1E0A1O142H40<>Toggle<>t|\r\n");
+    if (!field_key_is(&s, '\t', false, RIP_FIELD_KEY_FOCUS, 0)) {
+        FAIL("could not focus first button"); return;
+    }
+    rip_mouse_event_state(&s, 20, 20, true);
+    if (s.field_focus != -1 || tx_len != 3 || memcmp(tx_capture, "go\r", 3) ||
+        !field_key_is(&s, 'X', false, RIP_FIELD_KEY_PASS, -1)) {
+        FAIL("one-shot click left a stale key or changed output"); return;
+    }
+    tx_reset();
+    rip_mouse_event_state(&s, 55, 20, true);
+    if (s.mouse_regions[1].active || !field_key_is(&s, '\t', false, RIP_FIELD_KEY_FOCUS, 1) ||
+        !field_key_is(&s, '\t', true, RIP_FIELD_KEY_FOCUS, 1) ||
+        !field_key_is(&s, 'Y', false, RIP_FIELD_KEY_ACTIVATE, 1) || tx_len) {
+        FAIL("unchecked toggle unreachable"); return;
+    }
+    PASS();
+}
+
+static void test_field_tab_order_opt_in(void) {
+    /* A and the button have no priority. B and D tie, C goes first,
+     * E uses the largest three-digit MegaNum. */
+    const char scene[] = "!|1M000A0A14140000000A|1M000A0A14140000002B|"
+                         "1U0A0A14140000<>Btn<>x|1M000A0A14140000001C|"
+                         "1M000A0A14140000002D|1M000A0A14140000ZZZE|\r\n";
+    const int ordered[] = {3, 1, 4, 5, 0, 2};
+    rip_state_t s; comp_context_t ctx;
+    TEST("optional field order is stable, reversible, session-only and disabled by default");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, scene);
+    for (int i = 0; i < 6; ++i) {
+        if (!field_key_is(&s, '\t', false, RIP_FIELD_KEY_FOCUS, i) ||
+            s.mouse_regions[i].tab_order != 0) {
+            FAIL("reserved digits affected legacy navigation"); return;
+        }
+    }
+    s.field_order_enabled = true;
+    feed_script(&s, &ctx, "!|*|\r\n");
+    feed_script(&s, &ctx, scene);
+    if (s.mouse_regions[5].tab_order != 46655 ||
+        !field_key_is(&s, '\t', true, RIP_FIELD_KEY_FOCUS, ordered[5])) {
+        FAIL("three-digit order or initial reverse focus"); return;
+    }
+    for (int i = 0; i < 12; ++i)
+        if (!field_key_is(&s, '\t', false, RIP_FIELD_KEY_FOCUS, ordered[i % 6])) {
+            FAIL("unstable forward priorities or wrap"); return;
+        }
+    for (int i = 10; i >= 0; --i)
+        if (!field_key_is(&s, '\t', true, RIP_FIELD_KEY_FOCUS, ordered[i % 6])) {
+            FAIL("reverse is not the inverse traversal"); return;
+        }
+    rip_session_reset(&s);
+    feed_script(&s, &ctx, scene);
+    if (s.field_order_enabled || s.field_focus != -1 ||
+        !field_key_is(&s, '\t', false, RIP_FIELD_KEY_FOCUS, 0)) {
+        FAIL("priorities or focus leaked across disconnect"); return;
+    }
+    PASS();
+}
+
+static void test_hover_queries_after_clear(void) {
+    static const char *const clear[] = {"!|1K|\r\n", "!|*|\r\n", "!|T$MKILL$|\r\n"};
+    rip_state_t s; comp_context_t ctx;
+    TEST("|1K, |* and $MKILL$ forget the hovered field before slot reuse");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1\x1B" "5000E|1\x1B" "6000L|1M000A0A14140000000old|\r\n");
+    rip_mouse_event_state(&s, 20, 20, false);
+    if (tx_len != 1 || tx_capture[0] != 'E') { FAIL("missing initial enter"); return; }
+    for (size_t i = 0; i < sizeof(clear)/sizeof(clear[0]); ++i) {
+        tx_reset();
+        feed_script(&s, &ctx, clear[i]);
+        if (s.num_mouse_regions || s.query_hover_field != -1 || tx_len) {
+            FAIL("clear retained hover state or sent a spurious event"); return;
+        }
+        feed_script(&s, &ctx, "!|1M000A0A1E1E0000000new|\r\n");
+        rip_mouse_event_state(&s, 20, 20, false);
+        rip_mouse_event_state(&s, 20, 20, false);
+        if (tx_len != 1 || tx_capture[0] != 'E' || s.query_hover_field != 0) {
+            FAIL("replacement field did not fire exactly one enter"); return;
+        }
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|1\x1B" "6000$MKILL$|1M00280A2I140000000other|\r\n");
+    rip_mouse_event_state(&s, 85, 20, false);
+    if (s.num_mouse_regions || s.query_hover_field != -1 || tx_len) {
+        FAIL("leave query removed the target but enter still fired"); return;
+    }
+    PASS();
+}
+
+static void test_hover_queries_after_compaction(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("|1k tracks a surviving hovered field and forgets a deleted one");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1\x1B" "5000E|1\x1B" "6000L|"
+                         "1M000A0A14140000000A|1M001E0A1O140000000B|"
+                         "1M00280A2I140000000C|\r\n");
+    rip_mouse_event_state(&s, 55, 20, false); /* B, index 1 */
+    if (s.query_hover_field != 1 || tx_len != 1 || tx_capture[0] != 'E') {
+        FAIL("failed to hover the middle field"); return;
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|1k000014140001|\r\n"); /* remove A */
+    rip_mouse_event_state(&s, 55, 20, false);
+    if (s.num_mouse_regions != 2 || s.query_hover_field != 0 || tx_len) {
+        FAIL("moving B to index zero caused a false hover transition"); return;
+    }
+    feed_script(&s, &ctx, "!|1k1E001O140001|\r\n"); /* remove B */
+    if (s.num_mouse_regions != 1 || s.query_hover_field != -1 || tx_len) {
+        FAIL("C inherited the deleted field's hover state"); return;
+    }
+    rip_mouse_event_state(&s, 85, 20, false); /* C now at index 0 */
+    rip_mouse_event_state(&s, 0, 0, false);
+    if (tx_len == 2 && !memcmp(tx_capture, "EL", 2)) PASS();
+    else FAIL("survivor missed an enter or leave");
+}
+
+static void test_query_event_order_off_and_quotes(void) {
+    rip_state_t s; comp_context_t ctx;
+    TEST("queries honor event ordering, quoted expressions, OFF and mouse fields");
+    init_fixture(&s,&ctx); s.tw_active=true;
+    feed_script(&s,&ctx,"!|1\x1b" "3000P|1\x1b" "4000T|1\x1b" "1000V|1\x1b" "2000W|");
+    rip_mouse_event_state(&s,5,5,true);
+    if(tx_len!=4 || memcmp(tx_capture,"PTVW",4)) { FAIL("query order"); return; }
+    tx_reset();
+    feed_script(&s,&ctx,"!|1\x1b" "1000$OFF$|");
+    if(rip_trigger_query(&s,1,0)) { FAIL("OFF did not clear definition"); return; }
+    feed_script(&s,&ctx,"!|1\x1b" "1000<<IF $APP0$=\"new\">>yes<<ELSE>>no<<ENDIF>>|");
+    strcpy(s.app_vars[0],"new"); rip_trigger_query(&s,1,0);
+    if(tx_len!=3 || memcmp(tx_capture,"yes",3)) { FAIL("quoted condition evaluated early or incorrectly"); return; }
+    tx_reset();
+    feed_script(&s,&ctx,"!|1\x1b" "5000E|1\x1b" "6000L|");
+    s.num_mouse_regions=1;
+    s.mouse_regions[0].x0=0; s.mouse_regions[0].y0=0;
+    s.mouse_regions[0].x1=10; s.mouse_regions[0].y1=10;
+    s.mouse_regions[0].flags=RIP_MF_ACTIVE|RIP_MF_TOGGLE;
+    s.mouse_regions[0].active=true;
+    rip_mouse_event_state(&s,5,5,true);
+    rip_mouse_event_state(&s,20,20,false);
+    if(tx_len!=2 || memcmp(tx_capture,"EL",2)) { FAIL("field click triggered resident queries or hover missed"); return; }
+    tx_reset(); s.rip2_state.overflow_total=3;
+    feed_script(&s,&ctx,"!|1\x1b" "0000$OVERFLOW(NEXT)$|1\x1b" "0000$OVERFLOW$|");
+    if(s.rip2_state.overflow_page!=1 || tx_len!=3 || memcmp(tx_capture,"2/3",3)) {
+        FAIL("exact-length overflow query ignored"); return;
+    }
+    rip_session_reset(&s);
+    if(s.mega_base!=36 || s.host_command[0] || rip_trigger_query(&s,5,0)) { FAIL("session state leaked"); return; }
+    PASS();
+}
+
+static void capture_host_command(void *user, const char *text, int len) {
+    int *calls=(int *)user;
+    if(len==7 && memcmp(text,"$APP0$!",7)==0) ++*calls;
+}
+static void test_host_command_delegation(void) {
+    rip_state_t s; comp_context_t ctx; int calls=0;
+    TEST("9D stores a host expression and delegates only when opted in");
+    init_fixture(&s,&ctx);
+    feed_script(&s,&ctx,"!|9D0000$APP0$!|");
+    if(strcmp(s.host_command,"$APP0$!") || tx_len) { FAIL("host expression not preserved"); return; }
+    rip_set_host_command_handler(&s,capture_host_command,&calls);
+    feed_script(&s,&ctx,"!|9D0000$APP0$!|");
+    if(calls!=1 || tx_len) { FAIL("host callback not invoked once"); return; }
+    PASS();
+}
+
+static bool article_ink(int x0, int width, int y, uint8_t color) {
+    for (int row = y; row < y + 16; ++row)
+        for (int x = x0; x < x0 + width; ++x)
+            if (draw_get_pixel(x, row) == color) return true;
+    return false;
+}
+
+static void test_article_keyword_runs(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1e compares complete case-insensitive bitmap runs");
+    init_fixture(&s, &ctx);
+    /* 64 pixels wide. dll-article-fixtures.py captures the runs
+     * Red at 10, ' x' at 38, ' z' at 58. The leading blanks matter. */
+    feed_script(&s, &ctx, "!|c07|1e0A00211J0100020400000000red z|1t1Red x z|");
+    if (!article_ink(10,24,0,s.palette[4]) || !article_ink(46,8,0,s.palette[7]) ||
+        !article_ink(66,8,0,s.palette[7]) || article_ink(66,8,0,s.palette[4])) {
+        FAIL("word color, trailing run space or justified position"); return;
+    }
+    feed_script(&s, &ctx, "!|1t0red z|1t0RED|");
+    if (article_ink(10,40,16,s.palette[4]) || !article_ink(10,40,16,s.palette[7]) ||
+        !article_ink(10,24,32,s.palette[4]) || s.draw_color != 7) {
+        FAIL("left-aligned whole-line match or draw color leak"); return;
+    }
+    PASS();
+}
+
+static void test_article_search_limits(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1e search retains eight terms and refuses overlong and blank lists");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|c07|1e00003J1J0100020400000000a b c d e f g ABCDEFGHIJKLMNOP ninth|");
+    feed_script(&s, &ctx, "!|1e0A003J1J0100020500000000ABCDEFGHIJKLMNOPQ|");
+    feed_script(&s, &ctx, "!|1e0B003J1J0100020500000000    |");
+    if (s.text_block.x0 || !s.text_block.active) {
+        FAIL("rejected list replaced the block"); return;
+    }
+    feed_script(&s, &ctx, "!|1t0abcdefghijklmnop|1t0ninth|");
+    if (!article_ink(0,128,0,s.palette[4]) || !article_ink(0,40,16,s.palette[7])) {
+        FAIL("eighth word or ninth word boundary"); return;
+    }
+    feed_script(&s, &ctx, "!|1T00003J1J01|1t0g|");
+    if (!article_ink(0,8,0,s.palette[7])) { FAIL("ordinary block inherited search"); return; }
+    PASS();
+}
+
+static void test_article_columns(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("article slots advance by column number and resume across selection");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1T0W001B0D31|1T0G000V0D12|1T00000F0D01|1t0\xDB|");
+    if (s.selected_article != 1 || draw_get_pixel(0,0) != s.palette[15]) {
+        FAIL("first column not selected"); return;
+    }
+    feed_script(&s, &ctx, "!|1A020000|1t0\xDB|1A010000|1t0\xDB|1t0\xDB|");
+    if (draw_get_pixel(16,0) != s.palette[15] || draw_get_pixel(32,0) != s.palette[15] ||
+        draw_get_pixel(32,16) || draw_get_pixel(0,16) || s.text_block.column != 3) {
+        FAIL("wrong column, lost article cursor or overflow drew below bottom"); return;
+    }
+    feed_script(&s, &ctx, "!|1A030000|1t0$BEEP$|");
+    if (s.text_block.active || tx_len) { FAIL("undefined article accepted text"); return; }
+    feed_script(&s, &ctx, "!|1T00000F0D01|*|1A010000|");
+    if (s.text_block.active) { FAIL("stale columns after reset"); return; }
+    PASS();
+}
+
+static void test_article_bitmap_spacing(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1t justifies odd gaps, clips overhang and respects viewport");
+    init_fixture(&s, &ctx);
+    draw_set_clip(12, 0, 90, 80);
+    feed_script(&s, &ctx, "!|1T200D0A0001|1t1\xDB \xDB \xDB|");
+    if (draw_get_pixel(10,0) || !draw_get_pixel(12,0) ||
+        draw_get_pixel(36,0) || !draw_get_pixel(37,0) || !draw_get_pixel(44,0) ||
+        draw_get_pixel(64,0) || !draw_get_pixel(65,0) || !draw_get_pixel(72,0) ||
+        draw_get_clip_x0() != 12 || draw_get_clip_x1() != 90) {
+        FAIL("8.8 gap distribution, endpoint ordering or clip restoration"); return;
+    }
+    feed_script(&s, &ctx, "!|1T0K0E0S0R01|1t0\xDB\xDB|");
+    if (draw_get_pixel(28,16) && !draw_get_pixel(29,16)) PASS();
+    else FAIL("line exceeded the right edge of its column");
+}
+
+static void test_article_alignment_opt_in(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("1t center and right are host opt-ins with no legacy side effects");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1T0A00211J01|1t2$BEEP$|1t3$BEEP$|");
+    if (tx_len || s.text_block.cur_y || s.text_alignment_enabled) {
+        FAIL("legacy rejected selectors not inert"); return;
+    }
+    s.text_alignment_enabled = true;
+    feed_script(&s, &ctx, "!|*|1T0A00211J01|1t2\xDB|1t3\xDB|1t4$BEEP$|");
+    if (tx_len || s.text_block.cur_y != 32 || draw_get_pixel(37,0) != s.palette[0] ||
+        draw_get_pixel(38,0) != s.palette[15] || draw_get_pixel(45,0) != s.palette[15] ||
+        draw_get_pixel(46,0) != s.palette[0] || draw_get_pixel(65,16) != s.palette[0] ||
+        draw_get_pixel(66,16) != s.palette[15] || draw_get_pixel(73,16) != s.palette[15]) {
+        FAIL("center, right or invalid selector"); return;
+    }
+    rip_session_reset(&s);
+    feed_script(&s, &ctx, "!|1A010000|");
+    if (!s.text_alignment_enabled && !s.text_block.active) PASS();
+    else FAIL("session inherited opt-in or previous article");
+}
+
+static void test_extended_text_constraints(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("|1e guards column, article, flags and conditional highlight");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, "!|1e3W7DGRMD0100010000000000|");
+    if (!s.text_block.active || s.text_block.column || s.text_block.article != 1) {
+        FAIL("DRAGON.RIP extended text record"); return;
+    }
+    /* A failed record cannot erase the current text block. */
+    feed_script(&s, &ctx, "!|1e000014143000000000000000|1e000014143100040000000000|");
+    feed_script(&s, &ctx, "!|1e000014143100027400000000word|1e000014143100020000000000|");
+    feed_script(&s, &ctx, "!|J1S|1e00001414a100000000000000|1e000014143a00000000000000|J10|");
+    if (s.text_block.x0 != 140 || s.text_block.article != 1 || s.text_block.column) {
+        FAIL("invalid extended text replaced the prior block"); return;
+    }
+    feed_script(&s, &ctx, "!|1e000014143100007400000000|");
+    if (s.text_block.x0 == 0 && s.text_block.column == 3 && s.text_block.article == 1) PASS();
+    else FAIL("unused highlight rejected without search flag");
+}
+
+static void test_query_text_erase(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    TEST("$TWERASEEOL$ clears through the last cell and retains cursor");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, "!|w0000090312|g0201|c0F|X0G0E|");
+    if (draw_get_pixel(16, 16) != s.palette[15]) { FAIL("erase setup"); return; }
+    feed_script(&s, &ctx, "!|1\x1b" "0000$tweraseeol$|");
+    if (!tx_len && s.tw_cur_x == 16 && s.tw_cur_y == 16 &&
+        draw_get_pixel(16, 16) == s.palette[0]) PASS();
+    else FAIL("query erase or cursor");
+}
+
+static void test_query_world_and_device(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const char query[] = "!|1\x1b" "0000$ripver$;$basemath$;$World$;"
+                                "$WORLDW$;$worldh$;$COORDSIZE$;$RESX$x$RESY$;"
+                                "$COLORS$;$COLORMODE$;$ISPALETTE$^M|";
+    static const char defaults[] = "RIPSCRIP032001;36;640:350;640;350;2;640x400;256;0;1\r";
+    static const char changed[] = "RIPSCRIP032001;64;1280:960;1280;960;2;640x400;256;0;1\r";
+    TEST("world and radix queries are distinct from device dimensions");
+    init_fixture(&s, &ctx);
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(defaults) - 1 || memcmp(tx_capture, defaults, tx_len)) {
+        FAIL("default device or EGA world response"); return;
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|J10|fZKQO|v01010202|J1S|");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(changed) - 1 || memcmp(tx_capture, changed, tx_len)) {
+        FAIL("world, device or radix confused after viewport change"); return;
+    }
+    tx_reset();
+    rip_session_reset(&s);
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(defaults) - 1 || memcmp(tx_capture, defaults, tx_len)) {
+        FAIL("session reset retained a previous world or radix"); return;
+    }
+    PASS();
+}
+
+static void test_query_text_window(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const char query[] = "!|1\x1b" "0000$TWFONT$;$CURX$,$CURY$;"
+                                "$ISEXTWIN$;$TWIN$;$CURSOR$^M|";
+    static const char initial[] = "3;0,0;0;YES;YES\r";
+    static const char extended[] = "1;0,0;1;YES;YES\r";
+    static const char hidden[] = "0;0,0;-1;NO;NO\r";
+    TEST("window queries report one-based fonts and relative cursor cells");
+    init_fixture(&s, &ctx);
+    s.tw_use_cells = true;
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(initial) - 1 || memcmp(tx_capture, initial, tx_len)) {
+        FAIL("default text window was treated as hidden"); return;
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|b05050F0F0F0F00000000|");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(extended) - 1 || memcmp(tx_capture, extended, tx_len)) {
+        FAIL("extended font or window type"); return;
+    }
+    for (int font = 0; font <= 4; ++font) {
+        char scene[48], expected[32];
+        snprintf(scene, sizeof(scene), "!|w03050D091%d|g0201|m0B0C|", font);
+        snprintf(expected, sizeof(expected), "%d;2,1;0;YES;YES\r", font + 1);
+        tx_reset();
+        feed_script(&s, &ctx, scene);
+        feed_script(&s, &ctx, query);
+        if (tx_len != strlen(expected) || memcmp(tx_capture, expected, tx_len)) {
+            FAIL("standard font, window type or text cursor"); return;
+        }
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|1\x1b" "0000$coff$$cursor$;$twin$;$CON$$CURSOR$|");
+    if (tx_len != 10 || memcmp(tx_capture, "NO;YES;YES", 10)) {
+        FAIL("cursor visibility changed the window"); return;
+    }
+    tx_reset();
+    s.rip2_state.protected_text_window = 1;
+    feed_script(&s, &ctx, "!|1\x1b" "0000$DTW$|");
+    if (s.tw_hidden || tx_len) { FAIL("protected window deactivated"); return; }
+    s.rip2_state.protected_text_window = 0;
+    feed_script(&s, &ctx, "!|1\x1b" "0000$DTW$|");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(hidden) - 1 || memcmp(tx_capture, hidden, tx_len)) {
+        FAIL("hidden window exposed its retained state"); return;
+    }
+    tx_reset();
+    feed_script(&s, &ctx, "!|*|");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(initial) - 1 || memcmp(tx_capture, initial, tx_len)) {
+        FAIL("reset did not restore the default window"); return;
+    }
+    PASS();
+}
+
+static void test_query_variable_names_and_dates(void) {
+    rip_state_t s;
+    comp_context_t ctx;
+    static const char query[] = "!|1\x1b" "0000$adow$;$DOY$;$WOY$;$AmPm$;"
+                                "$MixedKey$;$mixedkey$;$RLPROT$;$rlprot$|";
+    static const char december[] = "Sat;346;49;PM;MiXeD;;0;";
+    static const char january[] = "Thu;001;00;AM;MiXeD;;0;";
+    TEST("date names fold ASCII case while private and custom keys retain case");
+    init_fixture(&s, &ctx);
+    strcpy(s.host_date, "12/12/26");
+    strcpy(s.host_time, "12:00");
+    feed_script(&s, &ctx, "!|1D00000MixedKey=MiXeD|");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(december) - 1 || memcmp(tx_capture, december, tx_len)) {
+        FAIL("Saturday week number, noon or custom key"); return;
+    }
+    tx_reset();
+    strcpy(s.host_date, "01/01/26");
+    strcpy(s.host_time, "00:00");
+    feed_script(&s, &ctx, query);
+    if (tx_len != sizeof(january) - 1 || memcmp(tx_capture, january, tx_len)) {
+        FAIL("week before first Sunday, midnight or custom key"); return;
+    }
+    PASS();
+}
+
 int main(void) {
+    test_driver_fill_masks();
+    test_load_icon_rop_and_stretch();
+    test_query_event_order_off_and_quotes();
+    test_field_key_lookup();
+    test_field_key_priority();
+    test_field_key_policies();
+    test_field_focus_lifetime();
+    test_field_focus_live_buttons();
+    test_field_tab_order_opt_in();
+    test_hover_queries_after_clear();
+    test_hover_queries_after_compaction();
+    test_host_command_delegation();
+    test_session_radix_and_fixed_exceptions();
+    test_radix_negotiated_widths();
+    test_level9_dispatch_and_aliases();
+    test_deferred_queries_and_protection();
+    test_query_templates_and_mouse_events();
     test_empty_fill_family();
     test_poly_polygon_brush();
     test_copy_scroll_exposed_modes();
@@ -6338,6 +9073,14 @@ int main(void) {
     test_overlong_upload_name_rejected();
     test_viewport_clamps_to_screen();
     test_text_window_clamps_to_default();
+    test_hidden_text_window_preserves_graphics();
+    test_hidden_text_window_retains_definition();
+    test_standard_text_cells();
+    test_standard_text_cursor();
+    test_standard_text_erase();
+    test_hidden_cell_commands();
+    test_standard_text_flags();
+    test_standard_text_edges();
     test_unsafe_file_query_does_not_queue_request();
     test_unsafe_load_icon_does_not_queue_request();
     test_duplicate_icon_insert_is_deduplicated();
@@ -6348,8 +9091,33 @@ int main(void) {
     test_bgi_fill_mapping();
     test_port_alpha_init_consistency();
     test_init_first_idempotent_for_arena();
+    test_extended_text_constraints();
+    test_article_keyword_runs();
+    test_article_search_limits();
+    test_article_columns();
+    test_article_bitmap_spacing();
+    test_article_alignment_opt_in();
+    test_query_text_erase();
+    test_query_world_and_device();
+    test_query_text_window();
+    test_query_variable_names_and_dates();
     test_esc_probe_responds();
     test_partial_esc_does_not_respond();
+    test_esc_zero_probe();
+    test_esc_rip_off_on();
+    test_esc_false_prefixes();
+    test_esc_text_window();
+    test_cell_csi_cursor();
+    test_cell_csi_erase_hidden();
+    test_cell_ansi_motion();
+    test_cell_ansi_sgr();
+    test_cell_ansi_erase();
+    test_cell_ansi_scroll();
+    test_cell_ansi_tab_and_wrap();
+    test_cell_ansi_scroll_commands();
+    test_cell_ansi_style_lifecycle();
+    test_cell_csi_boundaries();
+    test_esc_session_reset();
     test_comment_skipped();
     test_error_recovery_resyncs();
     test_soh_swallowed();
@@ -6376,10 +9144,22 @@ int main(void) {
     test_l1_generic_query_round_trip();
     test_l1_file_query_missing_returns_zero();
     test_l2_port_define();
+    test_shared_port_definitions();
+    test_shared_port_copy_edges();
+    test_offscreen_session_binding();
+    test_scroll_copy_viewport();
+    test_offscreen_storage_bounds();
+    test_offscreen_storage_reuse();
+    test_offscreen_storage_replacement();
+    test_offscreen_storage_copy();
     test_l2_port_define_reads_full_flags();
     test_l2_port_define_ignores_unread_flag_bits();
     test_l2_port_zero_protected();
     test_l2_port_delete();
+    test_port_lifecycle_driver_states();
+    test_port_delete_all_query_and_destination_state();
+    test_active_port_redefine_applies_viewport();
+    test_active_port_redefine_resets_position();
     test_l2_port_switch_changes_active();
     test_l2_port_flags_set_alpha();
     test_l2_scale_text();
@@ -6390,6 +9170,7 @@ int main(void) {
     test_l2_special_draws_preserve_color();
     test_l2_clipboard_capture_paste();
     test_l2_alpha_preserves_write_mode();
+    test_offscreen_scene_dimensions();
     test_l2_port_copy_scales_destination_rect();
     test_l2_query_palette_replies();
     test_l2_chord_scales_radius_like_level0_arcs();
@@ -6433,6 +9214,12 @@ int main(void) {
     test_preproc_if_with_app_var();
     test_preproc_if_with_app_var_false();
     test_mouse_click_dispatches_host_string();
+    test_mouse_field_hotkey();
+    test_mouse_field_rejections();
+    test_mouse_plain_field_controls();
+    test_mouse_plain_field_escape_edges();
+    test_mouse_plain_field_reset();
+    test_mouse_plain_field_then_button();
     test_mouse_radio_deselects_others();
     test_mouse_send_char_uses_hotkey();
     test_mouse_toggle_inverts_active();
@@ -6465,19 +9252,48 @@ int main(void) {
     test_write_icon_replaces_cached_name();
     test_runtime_icon_supersedes_flash();
     test_tiled_icon_coordinates_do_not_wrap();
+    test_tiled_blit_intersects_viewport();
+    test_clipboard_capture_clears_padding();
+    test_clipboard_rejects_unrepresentable_dimensions();
+    test_scaled_port_copy_trims_source();
+    test_image_blit_driver_rops();
+    test_icon_and_clipboard_not_source();
+    test_port_copy_not_source();
+    test_port_copy_driver_rectangles();
+    test_port_copy_clip_and_overlap();
+    test_icon_capture_native_gdi_fixtures();
+    test_gdi_sampling_maps();
+    test_gdi_sampling_grids();
+    test_icon_capture_signed_and_capacity();
+    test_icon_capture_full_frame();
+    test_icon_style_capture_bounds();
     test_clipboard_op_5_capture_op_6_paste();
     test_save_icon_slot_out_of_range_is_noop();
     test_stamp_icon_unset_slot_falls_back_to_clipboard();
     test_save_and_stamp_icon_slot();
     test_save_icon_slot_updates_load_alias();
+    test_l1_cursor_selector();
+    test_l1_text_block_selectors();
     test_l1_text_block_lifecycle();
     test_scene_terminator_closes_text_block();
     test_text_xy_expands_variables();
     test_l1_audio_pushes_marker();
     test_l1_audio_off_sentinel();
     test_slot_protection_round_trip();
+    test_style_driver_matrix();
+    test_style_port_independence();
+    test_style_attributes_and_reset();
     test_query_prefix_is_four();
     test_query_unknown_variable_is_silent();
+    test_rip_line_terminators();
+    test_cell_variable_actions();
+    test_cell_variable_erase();
+    test_cell_variable_maximum();
+    test_query_literal_window_values();
+    test_extra_clipboards();
+    test_service_handler();
+    test_microansi_bank();
+    test_query_unfinished_call();
     test_zero_viewport_suppresses_drawing();
     test_port0_permanent_is_not_protected();
     test_l1_file_query_mode_bound();
@@ -6504,6 +9320,10 @@ int main(void) {
 
     /* Wire-coverage tests for the 37 commands flagged by the spec-vs-test audit */
     test_l0_write_mode_W();
+    test_rejected_write_modes_preserve_style();
+    test_rejected_line_styles_preserve_state();
+    test_region_text_rejects_extra_values();
+    test_paste_checks_trailing_digit();
     test_l0_line_style_eq();
     test_l0_font_style_Y();
     test_l0_move_m();
@@ -6551,6 +9371,9 @@ int main(void) {
     test_level3_url_scheme_allowlist();
     test_level3_goto_url_rejects_control_chars();
     test_l0_one_palette_rejects_out_of_range();
+    test_l0_font_alignment();
+    test_l0_font_conflicting_flags();
+    test_l0_font_arguments_before_narrowing();
     test_l0_font_style_rejects_bad_font_number();
     test_preproc_directive_inside_command_payload();
     test_preproc_unknown_directive_passes_through();
@@ -6582,6 +9405,7 @@ int main(void) {
     test_ext_one_drawing_palette_d();
     test_ext_one_drawing_palette_d_rejects_bad_bits();
     test_ext_font_attrib_q();
+    test_font_attrib_scope();
     test_ext_font_attrib_q_range();
     test_world_frame_f();
     test_vertical_direction_advance_signs();

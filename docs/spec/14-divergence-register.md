@@ -1,3 +1,9 @@
+CURRENT CORRECTION (2026-09-24, D-34..37): historical claims below
+about 117 keys, a duplicate |3D, or service commands at level 3 are
+superseded. Prefix bytes prove 118 distinct keys; services use level 9.
+Global radix, icon stretch/ROP, exact brush masks and query protection
+are now implemented. See ../crosswalk-audit.md for current boundaries.
+
 =====================================================================
 14.  DIVERGENCE REGISTER
 =====================================================================
@@ -48,7 +54,7 @@ tolerances in 14.3.3 by name rather than passing them silently.
 2026-09-24 FIX STATUS (D-31..33): the backtick length/offset defects
 are fixed. Tracing the geometry helper also corrected comma, period,
 colon and brace. Both missing ESC keys now have handlers, and refresh
-stores a host command. Coverage is 117/117 distinct DLL keys; this is
+stores a host command. Coverage is 118/118 distinct DLL keys (D-34 corrects the prefixes); this is
 not a claim of full terminal behavior or pixel parity. See the current
 audit report at ../crosswalk-audit.md for exact validation and limits.
 
@@ -117,7 +123,7 @@ CORROBORATION each finding has, because it is much less than the length
 of this section suggests.  Only FOUR of the thirteen appear in shipped
 content at all:
 
-     cmd    corpus uses   widths observed
+     cmd    corpus uses   widths observed in the original comparison
      ----   -----------   ----------------------------------------
      |1M         38       28,29,32,34,36,37,38,51,61,65,66,71,76
      |1R         25       18,19,20,21,68
@@ -201,16 +207,15 @@ than giving them a test that asserts its own fixture.
      |1w   1 3                       4                     4
      |2W   1 n n n n 2 2             1 n n n n 4          13
 
-     The stream stays in sync; individual fields decode wrong.  Four of
-     the six merge two adjacent reserved fields into one, which is
-     harmless while both are zero and wrong the moment either is not.
+     These formats consume the same number of bytes. The subdivision
+     affects how a consumer interprets each field.
 
-     '|1M' is the exception that mattered, and it cut against RIPlib.
-     Their 1+1 split of args[5]/args[6] agrees with the driver and with
-     the 1.54 specification's 'invertable'/'resetafter'; RIPlib read
-     those two single digits as ONE 2-digit hotkey and took its flag
-     bits from a reserved column.  Their reference was closer to the
-     driver than RIPlib's code was.  See D-15.
+     '|1M' has two separate issues. The reference correctly splits
+     args[5] and args[6] into clk and clr, the 1.54 specification's
+     'invertable' and 'resetafter'. Earlier RIPlib code combined those
+     digits into a hotkey and read flags from the next column (D-15).
+     The actual RIPtel 3.x hotkey comes from args[7], the first two of
+     five digits reserved by 1.54. See 14.2.3.
 
      '|1R' is the other one with teeth.  The driver's 8-character fixed
      prefix is exactly where the filename begins, and shipped content
@@ -222,10 +227,9 @@ than giving them a test that asserts its own fixture.
      PINNED BY  "1M defines a mouse region with clk/clr flags + host
                 text" -- asserts the host text is exactly "HELLO",
                 which can only be true if the fixed prefix is
-                seventeen characters wide.  It also pins the clk/clr
-                split itself, which is the half of the '|1M' finding
-                that IS observable: hotkey must read 0, RIP_MF_INVERT
-                must be set and RIP_MF_RESET clear.
+                seventeen characters wide. For this zero-key fixture
+                the hotkey must read 0, RIP_MF_INVERT must be set and
+                RIP_MF_RESET clear.
      PINNED BY  "|1I fixed prefix is 9 chars; the filename starts there"
                 -- named for what it demonstrates.  It does NOT
                 discriminate the mode width; see 14.2.3.
@@ -254,36 +258,55 @@ than giving them a test that asserts its own fixture.
 
 14.2.3  WHAT IS NOT TESTED, AND WHY
 
-     Four of the thirteen cannot be demonstrated, and two more are
-     demonstrated only in part.  Listing them is the point: a suite that
-     appears to cover thirteen cases while several assert nothing is
-     worse than one that says so, because the count is what gets
-     quoted.
+     A prefix-length test establishes where the next field starts.
+     Distinguishing two subdivisions requires a value or behavior
+     that changes between the two interpretations.
 
-     '|1M' and '|1T'  -- THE DIVERGENCE ITSELF IS INERT.  Be careful
-          to separate two things here, because '|1M' carries both.
+     '|1M'  -- CORRECTION. The earlier audit called the trailing
+          five-digit split inert. With all five digits zero, either
+          reading gives a 17-character prefix and the same text.
+          In RIPtel 3.x slot 101, RVA 0xCF2B loads args[7] as a
+          separate mega2. RVA 0xD04B rejects values above 255 with
+          "Hotkey out of range". RVA 0xD1CA stores a nonzero value
+          in the mouse entry at +0x2B. The final three digits remain
+          reserved. The handler also rejects an empty host string at
+          0xD007..0xD017.
 
-          The bbs-land DIVERGENCE is only in how a trailing RESERVED
-          span is named: res:2+res:3 against res:5 for '|1M',
-          res:1+res:1 against res:2 for '|1T'.  Both readings describe
-          identical wire bytes, RIPlib reads neither field, and no
-          behaviour can tell them apart.  A test would assert its own
-          fixture.  What a consumer depends on is the TOTAL, and that
-          IS pinned -- all twelve '|1T' commands in the corpus are ten
-          characters, and the '|1M' test's host text can only come out
-          right if the prefix is seventeen.
+          RIPlib retains the validated key in rip_mouse_region_t.hotkey.
+          A plain click sends the decoded host text without appending
+          CR. Storing the key does not enable button-style SEND_CHAR
+          or transmit on keypress. Host applications can ask
+          rip_field_key_state for a selection. The final three
+          digits acquire a Tab priority only by prior agreement
+          with both peers (§3.2). For portable 1.54 content,
+          leave all five digits zero. See §3.2 for click and reset
+          behavior and §14.2.2 for the independent clk/clr split.
+          The parser tests in tests/test_ripscrip.c exercise a nonzero
+          key, the click payload and refusal of empty commands and
+          oversized keys without consuming field slots.
 
-          Separately, '|1M's clk/clr pair is where RIPlib was wrong and
-          the reference was RIGHT -- see 14.2.2.  That half is fully
-          observable and fully tested.  It is not a divergence from
-          bbs-land at all, which is why it is not counted among the
-          thirteen; it is listed here only so the two are not confused.
+     '|1T'  -- Slot 105 records column:1 article:1. The checks at
+          0xA56D and 0xA589 each require an index below 36. NEWS.RIP
+          follows |1A010000 with |1T tails 01, 11, 21 and 31 for four
+          columns of article 1. RIPlib stores the two indices in
+          text_block.column and text_block.article. Parser tests check
+          both values and reject 36 in either position. See §3.7.
 
-     '|1w'  -- INERT, more so.  Driver 1+3, reference 4, same total,
-          and RIPlib's handler body is a bare 'break'.  The command is
-          consumed and nothing is done with it, exactly as the record's
-          width requires.  There is no observable to assert.  No corpus
-          scene sends '|1w' either.
+     '|1t'  -- RIPtel accepts 0 and 1. The opt-in RIPlib values
+          2 and 3 provide centered and right-aligned bitmap text.
+          For standard selector 1, leading spaces on a later run
+          participate in the search comparison (§3.7 and §3.23).
+
+     '|1P'  -- RIPtel checks a final selector of 0 through 4.
+          RIPlib gives that value a slot meaning only when both
+          endpoints agree to the |1C and |1P experiment (§3.6.1).
+
+     '|1w'  -- Slot 109 records mode:1 res:3 followed by the filename.
+          RIPlib uses the optional audio callback or TX FIFO and represents
+          $OFF$ with an empty name. The tests exercise playback and
+          stop. These outputs establish the four-character prefix,
+          but RIPlib does not act on mode separately. No shipped
+          scene sends this command. See §3.21 and §14.5.
 
      '|1I'  -- PARTLY TESTED.  Both readings total nine and both put
           the filename at offset 9, so the filename cannot distinguish
@@ -308,8 +331,8 @@ than giving them a test that asserts its own fixture.
           gate, and it passed with the gate regressed from thirteen to
           nine, because all it measured was framing.
 
-     The other seven are pinned as described in 14.2.1 and 14.2.2, and
-     every one of those tests was verified by injection.
+     Sections 14.2.1 and 14.2.2 describe the original injection tests
+     and their limits.
 
 
 14.3  DIVERGENCES FROM THE DRIVER THAT RIPlib MAKES DELIBERATELY
@@ -388,10 +411,12 @@ rather than a slogan.
           2   vertical CCW glyphs, top-to-bottom
           3   vertical CW  glyphs, top-to-bottom
 
-     Every '|Y' in the corpus uses direction 0 or 1, so the extension
-     displaces no shipped content.  The font number and size bounds ARE
-     enforced as the driver enforces them (0..10 and 1..10); it is only
-     the direction range that is wider on purpose.  See D-21.
+     Every '|Y' in the corpus uses direction 0 or 1. RIPlib validates
+     both digits of the font (0..10), direction and size (1..10)
+     before narrowing to bytes. Both implementations reject more
+     than one justification flag on either axis. See §2.7 and D-21.
+     The rotations above apply to RIPlib's stroke renderer. Bitmap
+     graphics text retains a horizontal 8×16 cell (§8.1).
 
 14.3.6  SLOT PROTECTION
 
@@ -493,11 +518,10 @@ rather than a slogan.
      after -- 91237 foreground pixels either way, checked rather than
      assumed.
 
-     ONE IS STILL NOT GUARDED.  '|1ESC' rip_query: its diagnostics --
-     "Port is protected - can't define query", "Text window is
-     protected - can't define query" -- are about DEFINING a query
-     rather than answering one, and which of RIPlib's query paths that
-     corresponds to has not been established.
+     D-37 closes the query-definition gap: mode 3 checks the target
+     port's protection and existence; mode 4 checks the target text
+     window. Modes 1..6 store expressions for later events; $OFF$ clears
+     them. This replaces the former immediate-only query behavior.
      Everything starts unprotected, so the guards are inert until a
      stream opts in -- which is why turning them on changed nothing for
      the 35 corpus scenes or the 315 assertions.  The driver reports a
@@ -509,10 +533,11 @@ rather than a slogan.
      switch with bit 0 and it is refused, switch with bit 1 and it lands
      again.  The unprotected leg is first on purpose -- a guard that is
      simply always-on fails there rather than passing quietly.
-     PORT protection RIPlib does implement -- port 0 permanently,
-     '|2s' bits 0..3 to protect and unprotect the destination and
-     source ports, and create/delete refusing a protected port.  The
-     bit assignment above is the same one.  See D-22.
+     PORT protection RIPlib implements: port 0 is permanent and cannot
+     be protected; '|2s' bits 0..3 protect/unprotect secondary destination
+     and source ports. Create/delete refuse a protected port. D-43 fixes
+     the master-port flag guard and confirms that deletion still selects
+     its destination after a protection refusal. See D-22 and D-43.
 
 14.3.7  WITHDRAWN MOUSE-REGION CLAIM
 
@@ -522,12 +547,13 @@ rather than a slogan.
 
 14.3.8  COMMAND COVERAGE AND REMAINING SEMANTIC LIMITS
 
-     D-32 implements '|2<ESC>' (SwitchDirectory) and '|3<ESC>'
+     D-32 implements '|2<ESC>' (SwitchDirectory) and '|9<ESC>'
      (EnterBlockMode) as validated host-service state/callbacks. D-31
      replaces backtick's wrong screen-compositing behavior with a chord.
-     All 117 distinct driver keys have source handlers. Host execution,
-     encoded-stream decoding, and duplicate '|3D' selection are separate
-     unresolved contracts, not established by handler coverage.
+     All 118 distinct driver keys have source handlers. D-34 corrects
+     the five service prefixes to level 9 (legacy level-3 aliases remain).
+     There is no duplicate key. The 9U driver handler validates a type
+     but has no payload decoder. Host execution is delegated explicitly.
      See ../crosswalk-audit.md for the precise remaining boundaries.
 
 14.3.9  RIPlib-ORIGINAL COMMANDS
@@ -616,6 +642,93 @@ rather than a slogan.
      itself.  Ten of the thirteen argc-0 entries have real bodies.
      Only a bare-RET body proves a command is inert.
 
+
+14.3.11  PORT COORDINATES, EXTENTS AND OFFSCREEN STORAGE (D-41)
+
+     Native port setup plus complete decoded 1I/2C execution establishes
+     shared-screen versus offscreen behavior; see D-41 and port_calls.json.
+     Shared ports retain their origin and use the master DC. Offscreen
+     ports reset their origin to zero and have an independent DC.
+
+     RIPlib's single framebuffer does not implement that storage separation.
+     Explicit 2C coordinates are currently absolute, with inclusive extents
+     and ceiling-scaled bottom Y. The measured driver uses port-relative
+     coordinates, exclusive extents and floor scaling on both endpoints.
+     A logical 2C source (3,7)-(5,14) therefore means 2x8 pixels in the driver.
+
+     1I has a further driver quirk: on the shared port defined at logical
+     (10,20), it draws a logical (3,7) icon at device (13,30), then its capture
+     reads (23,52). This extra offset survives actual port creation/switching;
+     it is absent in the tested offscreen case because that origin is zero.
+
+     D-42 fixes 2C relative coordinates, exclusive extents, floor rounding,
+     all-zero destination scaling, rejection and trimming for the stored
+     viewport geometry. Fifty driver-derived shared-port fixtures pass all
+     five ROPs and invalid mode 5. The wire tests now define both shared
+     viewport configurations with |2P before executing each |2C case.
+
+     Status: PARTIAL. Independent storage is opt-in via rip_set_port_storage
+     (§5.2, D-51). The 1I shared-origin capture quirk remains open.
+     FONTS and SPECLEFX
+     request surfaces larger than RIPlib's display; their foreground metrics
+     change under the corrected copy semantics, with rendering parity still
+     unproven. D-42 records exact deltas and source dimensions. These fixes
+     and remaining differences do not require changing wire field widths.
+
+14.3.12  PORT DELETION AND MASTER PROTECTION (D-43)
+
+     FIXED: '|2p' now reads its destination, validates both indices, maps
+     source zero to all unprotected secondary slots and selects destination
+     even after refused/missing-source deletion. Empty destinations are
+     recreated by switching. '|2s' protection flags cannot protect port 0.
+     Runtime checks compare 32 wire steps against native lifetime metadata,
+     plus query cleanup, state restoration and invalid/truncated inputs.
+
+     FIXED: all nine shared definitions in port_lifecycle.json now match
+     the wire parser after conversion to inclusive bounds. Both Y endpoints
+     round down. Empty dimensions survive switching and state restoration.
+     Unsigned 16-bit dimensions can place an exclusive edge above 65535.
+     The port retains the wide rectangle while drawing uses the visible
+     intersection. Consumers must rebuild for the widened rip_port_t.
+
+     Tests cover clipped, wrapped and disjoint |2C transfers. Preserving
+     sampling phase and leaving physically absent pixels untouched are
+     RIPlib rendering choices. Native evidence covers geometry and resource
+     calls. D-51 covers optional bitmap lifetime and failure behavior.
+     No wire widths or length gates changed.
+
+14.3.13  ACTIVE REDEFINITION AND STYLE SELECTION (D-44)
+
+     FIXED: successful active 2P redefinition now applies the new stored
+     viewport, resets drawing position and preserves current style for
+     either activation flag value. Protected refusal remains unchanged.
+
+     FIXED (D-45): 36 graphics-style slots are independently selected by
+     |2Y. Switching ports restores only cursor/viewport, preserving style.
+     Style zero cannot be protected. Reset-windows clears unprotected
+     styles and selects zero; disconnect clears the whole style table.
+     128 native cases pin selection, defaults, protection order, ROP and
+     pen arguments. Three sequences execute native style-reset primitives.
+     Syntax widths and gates are unchanged; consumers must rebuild for the
+     expanded session struct. Full font/GDI equivalence is not claimed.
+
+     OPEN: backing storage for other resource tables and full driver
+     reset behavior. For port geometry and storage see D-51.
+
+14.3.14  '|w' STANDARD TEXT WINDOW COORDINATES
+
+     RIPtel 3.x uses inclusive column and row numbers for |w. RIPlib
+     defaults to pixels for existing callers. Set tw_use_cells after
+     rip_init_first(), or pass --text-cells to rip2ppm, to select the
+     five standard grids in §2.34. Explicit full grids render locally.
+     Full-screen pixel windows retain host terminal passthrough.
+
+     In either mode zero coordinates and zero flags hide the current
+     window for any valid font. A matching definition restores the
+     saved cursor. In cell mode, a new definition enables wrap for any
+     nonzero flags. A repeated definition uses bit 0 and retains bits
+     1 and 2 in tw_flags. Their visual effects remain unverified.
+     RIPlib scales its own CP437 glyphs to 640×400 display cells.
 
 14.4  WHAT THIS REGISTER IS FOR
 ---------------------------------------------------------------------
@@ -905,9 +1018,10 @@ AUDIT LOG -- QUEUE COMPLETE.  All nine audited, four findings.
          reports "Invalid stretch parameter" above one, drawing nothing.
          RIPlib called that column reserved, "meaning not recovered",
          which was true only in the sense that nobody had looked.  The
-         refusal is now implemented; stretching itself is not, and
-         RIPlib still blits at native size.  args[3] at p[5] and args[6]
-         at p[8] remain genuinely unexamined.  FIXED.
+         refusal is implemented. D-35 additionally traces the dimension
+         scaling and corrects the ROP to args[3] at p[5]. args[6] is unused
+         by the bounded handler. The earlier FIXED label covered only
+         the value bound, not these semantics.
 
   '|2A' '|2B' '|2E' '|2T' '|2Y'  the second field is not a reserved
          pair but a flags word that WRITES protection state, refuting
@@ -1059,8 +1173,9 @@ remain: '|,' '|b' '|.' '|{' '|A' '|I' '|C' '|g' '|m' '|>' '|H' '|T'.
      0 and 1, reintroduced in the new code path.  A lesson learned in one
      function does not transfer to the next one by itself.
 
-     TWENTY-SEVEN REMAIN INVISIBLE, listed so the number is not
-     mistaken for zero:
+     At the 2026-08-15 snapshot, twenty-seven signatures remained
+     invisible to this comparison. The |w handler has since gained
+     an explicit four-mega2, two-mega1 signature.
 
           |: |A |C |I |O |Q |V |` |a |g |h |i |m |t |v |w |x |y |z
           |{ |1b |1e |1t |2ESC |2R |2s |3ESC

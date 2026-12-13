@@ -13,6 +13,7 @@
 
 #pragma once
 
+#include <stddef.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include "rip_icons.h"
@@ -25,8 +26,8 @@ extern "C" {
 /* Maximum mouse regions (RIPscrip spec: 128) */
 #define RIP_MAX_MOUSE_REGIONS 128
 
-/* Maximum clipboard size (640×400 = 256000 bytes, stored in PSRAM) */
-#define RIP_CLIPBOARD_MAX     (640 * 400)
+/* Full 640x400 image plus the driver's capture edge (257041 PSRAM bytes). */
+#define RIP_CLIPBOARD_MAX     (641 * 401)
 
 /* Numbered icon slots used by RIPlib extensions |3J SAVE_ICON / |3. STAMP_ICON. */
 #define RIP_ICON_SLOT_MAX     36
@@ -87,14 +88,14 @@ extern "C" {
 #define RIP_MF_TOGGLE      0x40  /* toggle state on each click */
 #define RIP_MF_HAS_LABEL   0x02  /* field has a visible label */
 #define RIP_MF_INVERT      0x01  /* invert the region while clicked (|1M clk) */
-#define RIP_MF_RESET       0x10  /* clear the mouse-field set after this one
-                                  * fires (|1M clr) */
+#define RIP_MF_RESET       0x10  /* reset the scene after dispatch (|1M clr) */
+#define RIP_MF_PLAIN       0x80  /* RIPlib marker: |1M field, not a |1U button */
 
 /* Mouse region entry. */
 typedef struct {
     int16_t x0, y0, x1, y1;       /* Bounding rectangle (pixel coords) */
     uint8_t flags;                  /* MF_ACTIVE | MF_SEND_CHAR | MF_RADIO | MF_TOGGLE */
-    uint8_t hotkey;                 /* ASCII hotkey (0=none) */
+    uint8_t hotkey;                 /* stored byte, 0=none, 255=wildcard */
     uint8_t line_style;             /* Line style when drawn */
     uint8_t line_thick;             /* Line thickness */
     uint8_t highlight_color;        /* Highlight/hover color index */
@@ -104,6 +105,8 @@ typedef struct {
     char    icon_path[64];          /* Icon file path (truncated from spec's 97 bytes) */
     bool    active;                 /* true when MF_ACTIVE is set and region is registered */
     bool    hover;                  /* true when cursor is currently inside region */
+    uint8_t key_aliases;            /* wire clk/flags masks 2=Enter, 4=Esc */
+    uint32_t tab_order;             /* local experiment, zero = registration order */
 } rip_mouse_region_t;
 
 /* Button style (set by 1U, used by 1B button instances). */
@@ -121,6 +124,12 @@ typedef struct {
     uint8_t  corner_col;        /* Corner color */
 } rip_button_style_t;
 
+/* Deferred RIP_Query text, allocated only when a stream defines it. */
+typedef struct {
+    char *text;
+    uint16_t capacity;
+} rip_query_slot_t;
+
 /* Clipboard for GET_IMAGE/PUT_IMAGE */
 typedef struct {
     uint8_t *data;              /* Pixel data (arena-allocated) */
@@ -128,7 +137,7 @@ typedef struct {
     bool     valid;             /* true if clipboard contains data */
 } rip_clipboard_t;
 
-/* Handler for '|3G' RIP_GotoURL.
+/* Handler for '|9G' RIP_GotoURL.
  *
  * RIPlib NEVER opens a URL or spawns a process itself.  A stream is untrusted
  * input, and a terminal that acts on it directly is a remote-code-execution
@@ -158,7 +167,40 @@ typedef struct rip_state_s rip_state_t;
 
 typedef void (*rip_url_handler_t)(const char *url, int len);
 
-/* |3ESC requests a host-owned file transfer. No transfer, file access or
+/* |9D carries a host-command expression. Stored even without a handler;
+ * RIPlib never executes a shell command. The callback owns host policy. */
+typedef void (*rip_host_command_handler_t)(void *user, const char *text, int len);
+void rip_set_host_command_handler(rip_state_t *s, rip_host_command_handler_t handler, void *user);
+
+/* Register a terminal byte sink after rip_init_first(). NULL restores
+ * comp_passthrough_vt100 (a no-op in the standalone build). */
+typedef void (*rip_ansi_handler_t)(void *user, uint8_t byte);
+void rip_set_ansi_handler(rip_state_t *s, rip_ansi_handler_t handler, void *user);
+
+/* Borrow a RIPterm MicroANSI font bank for standard |w cells. The caller
+ * keeps the immutable data live until detached (NULL,0) or replaced.
+ * Select an exact screen key, e.g. 640,480. Failure leaves the old bank
+ * intact. This never opens a file or changes the output dimensions. */
+typedef struct {
+    const uint8_t *glyphs;
+    uint8_t width, height;
+} rip_maf_face_t;
+bool rip_set_maf(rip_state_t *s, const uint8_t *data, size_t size,
+                 uint16_t screen_width, uint16_t screen_height);
+
+/* Optional host-only events, delivered synchronously instead of putting
+ * private markers into riplib_host_tx. Payloads are borrowed, untrusted
+ * bytes. Do not feed them to a shell or reenter the parser. For prompts
+ * answer later via rip_query_response_byte_state or cancel explicitly. */
+typedef enum {
+    RIP_SERVICE_AUDIO, RIP_SERVICE_MIDI, RIP_SERVICE_TONE, RIP_SERVICE_PROMPT
+} rip_service_kind_t;
+typedef void (*rip_service_handler_t)(void *user, rip_service_kind_t kind,
+                                      const char *text, int len);
+void rip_set_service_handler(rip_state_t *s, rip_service_handler_t handler, void *user);
+bool rip_cancel_prompt(rip_state_t *s);
+
+/* |9ESC requests a host-owned file transfer. No transfer, file access or
  * protocol bytes are initiated by RIPlib. The callback receives untrusted
  * data valid only for the duration of the call. Also available for polling
  * in block_transfer; pending stays set until the host clears it. */
@@ -198,6 +240,7 @@ typedef struct {
     int16_t  x0, y0, x1, y1;   /* Text region bounds */
     int16_t  cur_y;             /* Current Y position in block */
     bool     active;            /* Currently inside a text block */
+    uint8_t  column, article;   /* Column and article selectors (1T/1e) */
 } rip_text_block_t;
 
 typedef struct {
@@ -278,13 +321,10 @@ typedef struct {
 
 /* ── Drawing Ports (v2.0 / v3.0) ─────────────────────────────────── *
  *
- * The spec defines 36 independent drawing surfaces (one per port slot).
- * RIPlib runs against a single shared framebuffer, so per-port pixel
- * data is not maintained — instead each port stores its drawing state
- * (clip region, color, line style, etc.) and that state is saved on
- * switch-away and restored on switch-in.  All drawing targets the
- * single framebuffer; the active port's viewport becomes the clip
- * rectangle.
+ * The driver has 36 port slots, with shared-screen or offscreen storage.
+ * By default the ports share the host framebuffer. rip_set_port_storage()
+ * enables independent |2P bit 0 bitmaps. Each port retains its own cursor
+ * and viewport. Graphics styles are selected independently by |2Y (D-45).
  *
  * Port 0 is permanent: full-screen viewport, cannot be deleted,
  * allocated at rip_init_first() time.
@@ -314,14 +354,22 @@ typedef struct {
     bool     allocated;          /* Port slot is in use */
     uint8_t  flags;              /* RIP_PORT_FLAG_* bitmask */
 
-    /* Viewport — pixel coordinates (Y already scaled by scale_y() from
-     * the EGA 350-row coordinate space the spec defines). */
-    int16_t  vp_x0, vp_y0, vp_x1, vp_y1;
+    /* Inclusive device bounds. A shared |2P can be empty (end = start-1)
+     * or exceed 65535 after adding a wrapped 16-bit extent to its origin.
+     * The active session's int16_t viewport is the on-screen projection. */
+    int16_t  vp_x0, vp_y0;
+    int32_t  vp_x1, vp_y1;
+
+    /* A non-null allocation is a tightly packed independent bitmap.
+     * Its dimensions do not change when |v changes the clip. */
+    uint8_t *pixels;
+    uint16_t pixel_width, pixel_height;
 
     /* Coordinate origin offset (v2.0 world-space translation; 0,0 normally) */
     int16_t  origin_x, origin_y;
 
-    /* Saved drawing state — written on switch-away, loaded on switch-in */
+    /* Cursor is saved/restored. Style fields below are legacy diagnostic
+     * snapshots only; they do not select or restore graphics styles. */
     int16_t  draw_x, draw_y;     /* Per-port current drawing position */
     uint8_t  draw_color;
     uint8_t  fill_color;
@@ -379,6 +427,20 @@ typedef struct {
  *  of the public API.
  * ───────────────────────────────────────────────────────────────── */
 
+/* Independent graphics-style snapshots selected by |2Y (D-45). */
+typedef struct {
+    bool initialized;
+    uint8_t draw_color, back_color, write_mode;
+    uint8_t line_off_draw, line_style, line_thick;
+    uint16_t line_pattern;
+    uint8_t fill_pattern, fill_color, user_fill_pattern[8];
+    uint8_t font_id, font_dir, font_size, font_hjust, font_vjust, font_attrib;
+    uint8_t font_ext_id, font_ext_attr;
+    uint32_t font_ext_size;
+    uint16_t char_spacing;
+    bool filled_borders_enabled;
+} rip_graphics_style_t;
+
 /* RIPscrip parser state */
 struct rip_state_s {
     uint8_t  state;          /* Current FSM state (RIP_ST_* constants, 0-13) */
@@ -391,6 +453,7 @@ struct rip_state_s {
     bool     is_level1;      /* Currently parsing a Level 1 command */
     bool     is_level2;      /* Currently parsing a Level 2 command */
     bool     is_level3;      /* Currently parsing a Level 3 command */
+    bool     is_level9;      /* Driver host/service command prefix */
 
     /* Drawing state */
     int16_t  draw_x, draw_y; /* Current drawing position */
@@ -441,15 +504,23 @@ struct rip_state_s {
 
     /* Level 3 state (added 2026-08-12 with the Level 3 dispatch).
      *
-     * goto_url: the URL from '|3G' RIP_GotoURL, validated but NEVER acted on.
+     * goto_url: the URL from '|9G' RIP_GotoURL, validated but NEVER acted on.
      * RIPlib does not launch URLs or spawn processes -- see the $GOTOURL$
      * policy note in ripscrip.c.  An embedder that wants click-through reads
      * this and applies its own policy.  Empty means "none received". */
     char     goto_url[128];
     /* Opt-in handler; NULL (the default) means the URL is stored only. */
     rip_url_handler_t url_handler;
-    /* '|3U' RIP_BeginEncodedStream announcement. The payload format has not
-     * been recovered, so the announcement is recorded, not decoded. */
+    char host_command[256];
+    rip_service_handler_t service_handler;
+    void *service_user;
+    rip_host_command_handler_t host_command_handler;
+    void *host_command_user;
+    rip_maf_face_t maf[5];         /* optional borrowed cell fonts */
+    rip_ansi_handler_t ansi_handler;
+    void *ansi_user;
+    /* |9U announcement metadata; the inspected driver validates type but
+     * performs no payload decoding. The legacy |3U alias remains accepted. */
     uint16_t encoded_stream_type;
     uint32_t encoded_stream_len;
     /* '|3e' RIP_BAUD_EMULATION — requested playback rate.  The driver
@@ -458,9 +529,8 @@ struct rip_state_s {
      * recorded for an embedder that wants to honour it.  0 = never set. */
     uint32_t baud_emulation;
     /* '|1A' RIP_SelectArticle — index 0..35 into the driver's 36-entry
-     * article table.  Selecting an article is a session concept rather than
-     * a rendering one, so RIPlib records the choice and emits nothing; an
-     * embedder that presents documents can act on it.  0 = never set.
+     * article table. |1T and |1e also select the article they define.
+     * Zero is legal for |1T and |1A.
      *
      * This command was implemented as RIP_PLAY_AUDIO until 2026-08-14 and
      * pushed a sound request for text it read as a filename.  The handler
@@ -508,6 +578,14 @@ struct rip_state_s {
     uint8_t  tw_font_size;
     int16_t  tw_cur_x, tw_cur_y;   /* Pixel cursor within text window */
     bool     tw_active;             /* true when non-default text window set */
+    bool     tw_hidden;             /* |w zero rectangle: suppress text, including VT100 */
+    bool     tw_cursor_off;         /* $COFF$ / $CON$ independent of window visibility */
+    /* After rip_init_first, set tw_use_cells to interpret standard |w
+     * in RIPtel text cells. It survives |* and rip_session_reset. By
+     * default |w retains the legacy RIPlib pixel convention. */
+    bool     tw_use_cells;
+    bool     tw_cells;              /* current definition uses standard cells */
+    uint8_t  tw_flags;              /* effective standard flags, bit 0 = wrap */
 
     /* Viewport (clip region) */
     int16_t  vp_x0, vp_y0, vp_x1, vp_y1;
@@ -527,19 +605,36 @@ struct rip_state_s {
 
     /* Level 1 state */
     rip_button_style_t button_style;   /* Current button style (set by 1B) */
+    /* Out-of-band opt-in. |1C and |1P use the same trailing selector
+     * for four extra slots, independent of the |3J icon cache. */
+    bool clipboard_slots_enabled;
+    rip_clipboard_t extra_clipboards[4];
+    uint32_t extra_clipboard_capacity[4];
     rip_clipboard_t    clipboard;      /* Image clipboard (GET/PUT_IMAGE) */
     rip_icon_t         icon_slots[RIP_ICON_SLOT_MAX];  /* SAVE_ICON slot table */
     bool               icon_slot_valid[RIP_ICON_SLOT_MAX];
     rip_text_block_t   text_block;     /* Active text block (1T/1t/1E) */
+    struct rip_article_table *articles; /* Session arena, allocated on first definition */
+    bool text_alignment_enabled;       /* Host opt-in: |1t2 center and |1t3 right */
     rip_icon_state_t   icon_state;     /* Session-scoped runtime icon cache + request queue */
     ripscrip2_state_t  rip2_state;     /* Per-session RIPscrip 2.0 / v3.x state */
 
     /* Previous byte received in PASSTHROUGH state — needed for the
      * '!' line-boundary check (see §1.8). */
+    bool     rip_line_cr;           /* optional LF after a RIP command CR */
     uint8_t  last_char;
 
-    /* ESC[! auto-detect tracking (Synchronet sends this to probe for RIP) */
-    uint8_t  esc_detect;               /* 0=idle, 1=got ESC, 2=got ESC[ */
+    /* RIPscrip 1.54 detection and terminal mode controls. */
+    uint8_t  esc_detect;           /* Pending ESC/CSI prefix, per session */
+    bool     rip_disabled;         /* ESC[1! until ESC[2! or session reset */
+    uint8_t  tw_csi_state;         /* Parameter index, UINT8_MAX if rejected */
+    uint16_t tw_csi_param[16];     /* UINT16_MAX denotes an omitted value */
+    struct {
+        bool styled, bold, inverse, conceal;
+        uint8_t fg, bg;            /* EGA indices independent of |c and |k */
+        bool saved;
+        int16_t x, y;              /* Keep delayed wrap on cursor restore */
+    } tw_ansi;
     /* NOT IMPLEMENTED.  Intended to accept a UTF-8 transcoded introducer,
      * where '|' has become U+00A6 (0xC2 0xA6).  Nothing in the FSM ever
      * sets or reads this, so a stream using the broken bar is not
@@ -608,12 +703,17 @@ struct rip_state_s {
 
     /* $QUERY$ round-trip state (CB_INPUT_TEXT equivalent).
      * When the parser encounters a RIP_QUERY command requiring user
-     * text input it sets query_pending, pushes a CMD_QUERY_PROMPT
-     * stream via the TX FIFO, and pauses variable expansion.  The
+     * text input it sets query_pending and notifies the service handler
+     * or pushes CMD_QUERY_PROMPT via the legacy TX FIFO. The
      * host sends back the typed response via rip_query_response_byte()
      * one byte per call; on the NUL terminator the response is stored
      * in the target user variable and query_pending is cleared.
      * query_response is the staging accumulator. */
+    rip_query_slot_t deferred_query[4]; /* modes 1,2,5,6 */
+    rip_query_slot_t port_query[36];
+    rip_query_slot_t text_query[36];
+    uint64_t defined_text_windows;
+    int16_t query_hover_field;
     bool    query_pending;         /* true while waiting for host response */
     char    query_var_name[32];    /* $APPn$ or generic variable being queried */
     char    query_response[RIP_USER_VAR_VALUE_MAX + 1]; /* incoming response accumulator */
@@ -659,10 +759,8 @@ struct rip_state_s {
      * 2=center).  Stored so subsequent icon-load / PUT_IMAGE calls
      * can honour the BBS-requested presentation. */
     uint8_t image_style;
-    /* MegaNum radix selected by '|J' RIP_SET_BASE_MATH: 36 or 64.  Recorded
-     * for capability queries; the decoders are base 36 unconditionally
-     * because the base-64 digit alphabet has not been recovered.  See
-     * docs/spec/12-dll-provenance.md D-10. */
+    /* Session MegaNum radix selected by |J: 36 or 64. Per-command fixed
+     * radix flags take precedence (D-34). Reset to 36 on disconnect. */
     uint8_t mega_base;
     /* '|2R' RIP_SetRefresh reserved field (slot 117, one mega4). */
     uint32_t refresh_res;
@@ -693,9 +791,13 @@ struct rip_state_s {
      * Port 0 is always allocated (full-screen, permanent).
      * Ports 1-35 are created on demand by !|2P and destroyed by !|2p.
      * active_port tracks the current drawing port (0-35).
-     * On switch: active port's drawing fields are snapshotted into
-     * ports[active_port], then new port's fields are loaded back into
-     * the rip_state_t drawing fields and its viewport clip is applied. */
+     * Switching restores the target cursor and applies its viewport.
+     * The selected graphics style is unaffected. */
+    /* Active style fields above are authoritative until saved on switching. */
+    rip_graphics_style_t styles[RIP_MAX_PORTS];
+    uint8_t user_fill_pattern[8];
+    uint8_t *port_storage;
+    size_t port_storage_size;
     rip_port_t ports[RIP_MAX_PORTS];
     uint8_t    active_port;           /* Index of current active port (0-35) */
 
@@ -725,6 +827,15 @@ struct rip_state_s {
     rip_block_transfer_t block_transfer;
     rip_transfer_handler_t transfer_handler;
     void *transfer_user;
+
+    /* Local keyboard selection is opt-in through rip_field_key_state().
+     * These are the two independent per-session RIPscrip policies. */
+    int16_t field_focus;            /* mouse_regions index or -1 */
+    bool field_hotkeys_enabled;     /* $HKEYON$ / $HKEYOFF$ */
+    bool field_tab_enabled;         /* $TABON$ / $TABOFF$ */
+    /* Host-only experiment. Enable before parsing |1M after agreement
+     * with the sender. Cleared on disconnect, never enabled by a stream. */
+    bool field_order_enabled;
 };
 
 #define RIP_STATE_STACK_MAX 8
@@ -744,23 +855,51 @@ int8_t rip_bgi_fill_to_card(uint8_t bgi_style);
  * be UB on uninitialized memory. */
 void rip_init_first(rip_state_t *s);
 
-/* Protocol-switch activation — called every time the host's compositor
- * switches to RIPscrip.  Restores the EGA palette and marks the
- * framebuffer dirty.  Does NOT memset or touch session state. */
+/* Optional caller-owned storage for |2P flag 1. Attach after initialization.
+ * Supply a contiguous buffer disjoint from the framebuffer and session, or
+ * NULL,0 to return to shared-only rendering. A change is refused while any
+ * independent port exists. Keep the memory alive until a successful detach,
+ * rip_session_reset() or rip_init_first(). No pixel storage is allocated by
+ * RIPlib on a port request. Each pixel consumes one byte. See spec §5. */
+bool rip_set_port_storage(rip_state_t *s, uint8_t *buffer, size_t bytes);
+
+/* Select the session and restore its palette, drawing target, clip and
+ * graphics state. The host owns repaint scheduling. */
 void rip_activate(rip_state_t *s);
 
 /* Session disconnect reset — call on BBS disconnect.
  * Resets the PSRAM arena, clears mouse regions, text variables,
  * query state, icon request queue, and upload staging.
- * Does NOT re-init drawing defaults (rip_init_first already did that). */
+ * Restores default drawing state and detaches private port storage. */
 void rip_session_reset(rip_state_t *s);
 
 void rip_process(rip_state_t *s, void *ctx, uint8_t ch);
 
-/* Stateful host-event helpers for multi-session integrations.  This is
- * the complete reentrant surface: every globals-based wrapper further
- * down has a fully reentrant *_state() form declared here. */
+/* Explicit-state host events. See SESSION SAFETY before multiplexing. */
+/* Trigger a stored query on a host event: modes 1..6, slot used by 3/4.
+ * Mouse handling triggers port and current-window queries automatically;
+ * embedders owning additional text windows can trigger mode 4 explicitly. */
+bool rip_trigger_query(rip_state_t *s, uint8_t mode, uint8_t slot);
+
 void rip_mouse_event_state(rip_state_t *s, int16_t x, int16_t y, bool clicked);
+
+typedef enum {
+    RIP_FIELD_KEY_PASS,       /* host handles the key normally */
+    RIP_FIELD_KEY_FOCUS,      /* draw focus on the indexed field */
+    RIP_FIELD_KEY_ACTIVATE    /* review the indexed field's raw host command */
+} rip_field_key_kind_t;
+
+typedef struct {
+    rip_field_key_kind_t kind;
+    int16_t index;            /* -1 on PASS, otherwise index into mouse_regions */
+} rip_field_key_result_t;
+
+/* Offer a local key after handling any host shortcuts. Tab cycles live
+ * fields (reverse_tab for Shift+Tab). Return activates a focused field.
+ * The host owns highlighting and command processing. Inspect text/text_len
+ * before any table mutation. This function draws and transmits nothing. */
+rip_field_key_result_t rip_field_key_state(rip_state_t *s, uint8_t key, bool reverse_tab);
+
 void rip_file_upload_begin_state(rip_state_t *s, uint8_t name_len);
 void rip_file_upload_byte_state(rip_state_t *s, uint8_t data_byte);
 void rip_file_upload_end_state(rip_state_t *s);
@@ -809,30 +948,14 @@ void rip_apply_palette(void);
 
 /* ── SESSION SAFETY ─────────────────────────────────────────────── *
  *
- * RIPlib is **single-session by design**.  Every public entrypoint
- * comes in two flavours:
+ * The framebuffer, drawing state and active session are shared. Serialize
+ * parser, drawing and host-event access. Explicit *_state() helpers route
+ * events to the supplied session but do not isolate the drawing device.
  *
- *   1. *_state(rip_state_t *s, ...) — explicit state, fully reentrant
- *      across distinct rip_state_t instances.  Use these in any
- *      multi-session embedding (e.g. a multi-line BBS server, an
- *      emulator with several virtual machines, a test harness
- *      running parallel sessions).
- *
- *   2. globals-based variants (rip_mouse_event_ext, rip_file_upload_*,
- *      rip_sync_date_byte, rip_sync_time_byte, rip_query_response_byte,
- *      rip_apply_palette) — operate on the **single global session**
- *      set by the most recent rip_init_first() call.  These exist for
- *      embedded targets where there really is only one BBS connection
- *      ever.  They are NOT thread-safe and they are NOT multi-session
- *      safe; calling rip_init_first(&sessionB) silently flips the
- *      global pointer away from sessionA, so any subsequent globals-
- *      based call will operate on the wrong session.
- *
- * Embedders running more than one concurrent session MUST use only
- * the *_state() variants, or serialise all calls behind a single
- * mutex.  Auditing whether this constraint should be relaxed (i.e.,
- * is multi-session a real scenario worth a breaking API change?) is
- * tracked as `design/decisions.md` candidate C-004.
+ * The legacy mouse, upload, clock, query and palette wrappers use the
+ * global session selected by rip_init_first(), rip_activate() or
+ * rip_session_reset(). When switching sessions, save the palette, bind
+ * the destination framebuffer and activate its session before processing.
  */
 
 #ifdef __cplusplus

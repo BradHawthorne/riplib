@@ -1,0 +1,3388 @@
+RIPSCRIP.HLP   /   RIPtel 3.1
+Copyright © 1996–97 TeleGrafix Communications, Inc. All rights reserved.
+Zero-based index and file offset. Ranges share the same text. ␁ represents byte 01.
+SHA-256   54715ba0359a84caa21408d6c6fd4f047e3943cba8497da5e3ca8629c9effaa4
+
+Diagnostics  000–135
+────────────────────
+
+[0–90   0x134C]
+No RIPscrip Error Message
+
+[91   0x1366]
+Unknown RIPscrip Error
+
+[92   0x137D]
+No RIPscrip Function Name
+
+[93   0x1397]
+Unknown RIPscrip Function Name
+
+[94–100   0x13B6]
+Viewport is disabled - no graphics
+
+[101   0x13D9]
+Null text window
+
+[102   0x13EA]
+Graphics style slot protected
+
+[103   0x1408]
+Text window slot protected
+
+[104   0x1423]
+Color palette is protected
+
+[105   0x143E]
+Environment is protected
+
+[106   0x1457]
+Drawing port is protected
+
+[107   0x1471]
+Button slot is protected
+
+[108   0x148A]
+Invalid color value
+
+[109   0x149E]
+Complex RIPscrip not allowed here
+
+[110   0x14C0]
+Illegal font size
+
+[111   0x14D2]
+Illegal string rotation value
+
+[112   0x14F0]
+Illegal char rotation value
+
+[113   0x150C]
+Illegal char spacing value (0)
+
+[114   0x152B]
+No font name specified
+
+[115   0x1542]
+String justification out of range
+
+[116   0x1564]
+Illegal font shadowing mode
+
+[117   0x1580]
+Insufficient memory for operation
+
+[118   0x15A2]
+Illegal value for flags parameter
+
+[119   0x15C4]
+Illegal font ID value
+
+[120   0x15DA]
+Width value is zero
+
+[121   0x15EE]
+Height value is zero
+
+[122   0x1603]
+Illegal bounding rectangle
+
+[123   0x161E]
+Illegal offscreen port operation
+
+[124   0x163F]
+Bounding rect outside viewport
+
+[125   0x165E]
+Vertex count is too small
+
+[126   0x1678]
+Vertex count doesn't match parameters
+
+[127   0x169E]
+Pattern value exceeds 255
+
+[128   0x16B8]
+Invalid pre-defined fill style
+
+[129   0x16D7]
+Invalid font attributes
+
+[130   0x16EF]
+Can't change system font attributes
+
+[131   0x1713]
+Invalid font direction
+
+[132   0x172A]
+Invalid horizontal font orientation
+
+[133   0x174E]
+Invalid vertical font orientation
+
+[134   0x1770]
+Invalid line style ID value
+
+[135   0x178C]
+Line thickness too small
+
+
+Diagnostics  136–175
+────────────────────
+
+[136   0x17A5]
+Custom line patterns can't have blank pattern
+
+[137   0x17D3]
+Invalid odd/even setting
+
+[138   0x17EC]
+Color palette index is out of range
+
+[139   0x1810]
+Invalid number of bits for RGB value (must be 8)
+
+[140   0x1841]
+RGB color value is out of range
+
+[141   0x1861]
+Invalid system palette color value (>63)
+
+[142   0x188A]
+RGB color mode only supports 8-bit color currently
+
+[143   0x18BD]
+Number of palette colors doesn't match parameter count
+
+[144   0x18F4]
+Too many colors in color palette command (>256)
+
+[145   0x1924]
+Color palette base is out of range (>255)
+
+[146   0x194E]
+Invalid world coordinates
+
+[147   0x1968]
+Invalid text string
+
+[148   0x197C]
+Invalid text metric mode
+
+[149   0x1995]
+Invalid domain designator
+
+[150   0x19AF]
+Invalid wrap/chop designator
+
+[151   0x19CC]
+Illegal text window row/column position
+
+[152   0x19F4]
+This error should never occur
+
+[153   0x1A12]
+Row and/or column values are backwards
+
+[154   0x1A39]
+Invalid write mode
+
+[155   0x1A4C]
+Invalid text column number
+
+[156   0x1A67]
+Invalid text article number
+
+[157   0x1A83]
+Invalid hotkey character (>255)
+
+[158   0x1AA3]
+Button style is not defined
+
+[159   0x1ABF]
+Snapshot not in use
+
+[160   0x1AD3]
+Mouse/Button fields not allowed on offscreen ports
+
+[161   0x1B06]
+Too many mouse/button fields
+
+[162   0x1B23]
+No icon filename specified for button
+
+[163   0x1B49]
+Illegal size for plain style button
+
+[164   0x1B6D]
+Invalid orientation for button label
+
+[165   0x1B92]
+Invalid foreground label color
+
+[166   0x1BB1]
+Invalid background label color
+
+[167   0x1BD0]
+Invalid bright button color
+
+[168   0x1BEC]
+Invalid dark button color
+
+[169   0x1C06]
+Invalid surface button color
+
+[170   0x1C23]
+Invalid corner button color
+
+[171   0x1C3F]
+Invalid underline/hotkey button color
+
+[172   0x1C65]
+Invalid button group number (>35)
+
+[173   0x1C87]
+Invalid secondary flags value in button style
+
+[174   0x1CB5]
+Invalid button type - must be plain, icon or snapshot
+
+[175   0x1CEB]
+Invalid mode parameter
+
+
+Diagnostics  176–215
+────────────────────
+
+[176   0x1D02]
+Invalid transparency color
+
+[177   0x1D1D]
+Invalid scaling directive
+
+[178   0x1D37]
+Mouse field is outside of current viewport
+
+[179   0x1D62]
+Invalid source rectangle
+
+[180   0x1D7B]
+Invalid destination rectangle
+
+[181   0x1D99]
+Invalid mouse cursor ID value
+
+[182   0x1DB7]
+Invalid source drawing port number
+
+[183   0x1DDA]
+Invalid destination drawing port number
+
+[184   0x1E02]
+Source drawing port is not in use
+
+[185   0x1E24]
+Destination drawing port is not in use
+
+[186   0x1E4B]
+The given port number is invalid (1-35 only)
+
+[187   0x1E78]
+The string for this command is invalid after processing
+
+[188   0x1EB0]
+The filename portion of this command is too long
+
+[189   0x1EE1]
+Invalid button style entry number (0-35)
+
+[190   0x1F0A]
+The filename portion of this command is invalid
+
+[191   0x1F3A]
+Invalid environment entry number (0-35)
+
+[192   0x1F62]
+Invalid color palette entry number (0-35)
+
+[193   0x1F8C]
+Invalid drawing port entry number (0-35)
+
+[194   0x1FB5]
+Invalid graphics style entry number (0-35)
+
+[195   0x1FE0]
+Invalid text window entry number (0-35)
+
+[196   0x2008]
+Invalid send/receive directive
+
+[197   0x2027]
+Invalid file transfer protocol number
+
+[198   0x204D]
+Invalid file type for file transfer
+
+[199   0x2071]
+No filename provided for non-batch protocol
+
+[200   0x209D]
+Invalid file type for encoded stream
+
+[201   0x20C2]
+Cannot load MicroANSI font data
+
+[202   0x20E2]
+Insufficient parameters [%hd]
+
+[203   0x2100]
+Insufficient number of poly-Bezier blocks
+
+[204   0x212A]
+Invalid poly-bezier segment type
+
+[205   0x214B]
+The last segment of a poly-bezier cannot be a curve
+
+[206   0x217F]
+Parameter count doesn't agree with actual command
+
+[207   0x21B1]
+Number of Segments in poly-bezier doesn't match actual count
+
+[208   0x21EE]
+Cannot show poly-bezier curve segments
+
+[209   0x2215]
+Invalid RIPscrip revision code
+
+[210   0x2234]
+Invalid general header flags
+
+[211   0x2251]
+Too few parameters for header segment
+
+[212   0x2277]
+Invalid segment type for header segment
+
+[213   0x229F]
+Actual Header parameter count doesn't match calculated count
+
+[214   0x22DC]
+Invalid button style flags in header segment
+
+[215   0x2309]
+Invalid button style entry number in header segment
+
+
+Diagnostics  216–255
+────────────────────
+
+[216   0x233D]
+Invalid graphics style flags in header segment
+
+[217   0x236C]
+Invalid graphics style entry number in header segment
+
+[218   0x23A2]
+Invalid drawing port flags in header segment
+
+[219   0x23CF]
+Invalid drawing port entry number in header segment
+
+[220   0x2403]
+Invalid text window flags in header segment
+
+[221   0x242F]
+Invalid text window entry number in header segment
+
+[222   0x2462]
+Invalid color palette flags in header segment
+
+[223   0x2490]
+Invalid color palette entry number in header segment
+
+[224   0x24C5]
+Invalid environment flags in header segment
+
+[225   0x24F1]
+Invalid environment entry number in header segment
+
+[226   0x2524]
+Invalid coordinate size in environment header segment
+
+[227   0x255A]
+Invalid direct RGB bit count in environment header segment
+
+[228   0x2595]
+Invalid mouse field flags in header segment
+
+[229   0x25C1]
+Invalid audio flags in header segment
+
+[230   0x25E7]
+Invalid graphics screen flags in header segment
+
+[231   0x2617]
+Button label too long (>255)
+
+[232   0x2634]
+Can't parse the field width of the define command
+
+[233   0x2666]
+Invalid text variable name
+
+[234   0x2681]
+Invalid format for define command
+
+[235   0x26A3]
+No variable name used in define command
+
+[236   0x26CB]
+Define specification is blank
+
+[237   0x26E9]
+Can't delete any mouse fields - no delete directives
+
+[238   0x271E]
+You are asking to delete no mouse fields
+
+[239   0x2747]
+Invalid wallpaper rectangles
+
+[240   0x2764]
+Invalid template chaining directive
+
+[241   0x2788]
+No mouse/button fields on offscreen drawing ports
+
+[242   0x27BA]
+%s: Application number required
+
+[243   0x27DA]
+%s: Invalid application number [%s]
+
+[244   0x27FE]
+%s: Application number too large [%s]
+
+[245   0x2824]
+%s: No parameters allowed
+
+[246   0x283E]
+%s: Invalid number of parameters [%hd]
+
+[247   0x2865]
+%s: Invalid backup area keyword [%s]
+
+[248   0x288A]
+%s: Illegal MODE keyword [%s]
+
+[249   0x28A8]
+%s: Slot number too large [%ld]
+
+[250   0x28C8]
+%s: Invalid slot entry [%s]
+
+[251   0x28E4]
+%s: Too many parametes [%hd]
+
+[252   0x2901]
+%s: Invalid port value [%s]
+
+[253   0x291D]
+%s: Invalid environment entry [%s]
+
+[254   0x2940]
+%s: Invalid color mode bits - only 8 supported now
+
+[255   0x2973]
+%s: Invalid number of parameters [%hd]
+
+
+Diagnostics  256–295
+────────────────────
+
+[256   0x299A]
+%s: Environment not in use [%hd]
+
+[257   0x29BB]
+%s: Invalid palette slot entry [%s]
+
+[258   0x29DF]
+%s: Too many parameters for ALL [%hd]
+
+[259   0x2A05]
+%s: Parameter 2 must be a number [%s]
+
+[260   0x2A2B]
+%s: Parameter 3 must be a number [%s]
+
+[261   0x2A51]
+%s: Start or stop values are > 255
+
+[262   0x2A74]
+%s: Stop is below start!
+
+[263   0x2A8D]
+%s: Color palette slot too large [%hd]
+
+[264   0x2AB4]
+%s: Invalid palette slot entry [%s]
+
+[265   0x2AD8]
+%s: Invalid environment slot entry [%s]
+
+[266   0x2B00]
+%s: Invalid coordinate size [%ld]
+
+[267   0x2B22]
+%s: Invalid environment table entry [%s]
+
+[268   0x2B4B]
+%s: Invalid resolution [%ldx%ld]
+
+[269   0x2B6C]
+%s: Invalid number of parameters or X/Y values bad
+
+[270   0x2B9F]
+%s: Y resolution too large [%ld]
+
+[271   0x2BC0]
+%s: X resolution too large [%ld]
+
+[272   0x2BE1]
+%s: Y value must be a number [%s]
+
+[273   0x2C03]
+%s: X value must be a number [%s]
+
+[274   0x2C25]
+%s: Invalid entry nubmer [%s]
+
+[275   0x2C43]
+%s: Source and destination entries cannot match!
+
+[276   0x2C74]
+%s: Data table entry is protected [%hd]
+
+[277   0x2C9C]
+%s: Invalid destination entry [%s]
+
+[278   0x2CBF]
+%s: Invalid source entry [%s]
+
+[279   0x2CDD]
+%s: Data table not in use [%hd]
+
+[280   0x2CFD]
+%s: No slots available for PUSH
+
+[281   0x2D1D]
+%s: Data backup slot is protected [%hd]
+
+[282   0x2D45]
+%s: Data backup slots are full
+
+[283   0x2D64]
+%s: No slots available for copy operation
+
+[284   0x2D8E]
+%s: Destination data backup slot is protected [%hd]
+
+[285   0x2DC2]
+%s: No stack to pop
+
+[286   0x2DD6]
+%s: Destination slot same as source slot [%hd]
+
+[287   0x2E05]
+%s: Destination slot is protected [%hd]
+
+[288   0x2E2D]
+%s: Unknown syntax error
+
+[289   0x2E46]
+%s: Syntax error - source slot no longer valid
+
+[290   0x2E75]
+%s: Invalid data type keyword [%s]
+
+[291   0x2E98]
+%s: Drawing port copying is not permitted
+
+[292   0x2EC2]
+%s: Can't perform intra-table copying for this type
+
+[293   0x2EF6]
+%s: Invalid source parameter [%s]
+
+[294   0x2F18]
+%s: Invalid data table keyword [%s]
+
+[295   0x2F3C]
+%s: Invalid data table entry value [%s]
+
+
+Diagnostics  296–335
+────────────────────
+
+[296   0x2F64]
+%s: Invalid category [%s]
+
+[297   0x2F7E]
+%s: No parameters specified
+
+[298   0x2F9A]
+%s: Invalid LIST directive - too many parameters
+
+[299   0x2FCB]
+%s: Parameter configuration unknown
+
+[300   0x2FEF]
+%s: Invalid keyword [%s]
+
+[301   0x3008]
+%s: Invalid TYPE keyword [%s]
+
+[302   0x3026]
+%s: Invalid parameter(s)
+
+[303   0x303F]
+%s: No delay interval, or invalid format
+
+[304   0x3068]
+%s: Mouse field unknown
+
+[305   0x3080]
+%s: Filename parameter missing
+
+[306   0x309F]
+%s: Button style slot number too large [%ld]
+
+[307   0x30CC]
+%s: Graphics style entry slot number too large [%ld]
+
+[308   0x3101]
+%s: Illegal direction parameter [%s]
+
+[309   0x3126]
+%s: Illegal protocol parameter [%s]
+
+[310   0x314A]
+%s: Illegal file type [%s]
+
+[311   0x3165]
+%s: No filename specified
+
+[312   0x317F]
+%s: Invalid mouse cursor value [%s]
+
+[313   0x31A3]
+%s: Mouse cursor value too large [%ld]
+
+[314   0x31CA]
+%s: Invalid X/Y values - must be numeric
+
+[315   0x31F3]
+%s: Invalid boundary keyword [%s]
+
+[316   0x3215]
+%s: Mouse field entry slot number too large [%ld]
+
+[317   0x3247]
+%s: Unknown mode [%s]
+
+[318   0x325D]
+%s: Option is NULL
+
+[319   0x3270]
+%s: Invalid drawing port slot number [%s]
+
+[320   0x329A]
+%s: Insufficient parameters, or X/Y values aren't numeric
+
+[321   0x32D4]
+%s: Illegal mouse field ID value [%s]
+
+[322   0x32FA]
+%s: Illegal reset parameter [%s]
+
+[323   0x331B]
+%s: Invalid text variable name [%s]
+
+[324   0x333F]
+%s: Invalid query OBJECT keyword [%s]
+
+[325   0x3365]
+%s: Invalid OPTION keyword [%s]
+
+[326   0x3385]
+%s: Invalid base math value [%ld]
+
+[327   0x33A7]
+%s: Base math value isn't numeric [%s]
+
+[328   0x33CE]
+%s: Baud rate value isn't numeric [%s]
+
+[329   0x33F5]
+%s: Environment entry slot value not numeric [%s]
+
+[330   0x3427]
+%s: Environment entry slot value too large [%ld]
+
+[331   0x3458]
+%s: Invalid DOMAIN keyword [%s]
+
+[332   0x3478]
+%s: Screen entry slot number too large [%ld]
+
+[333   0x34A5]
+%s: Count parameter is not numeric [%s]
+
+[334   0x34CD]
+%s: Count parameter too large [%ld]
+
+[335   0x34F1]
+%s: Frequency value is not numeric [%s]
+
+
+Diagnostics  336–375
+────────────────────
+
+[336   0x3519]
+%s: Frequency or length is not numeric
+
+[337   0x3540]
+%s: Frequency or length is too large
+
+[338   0x3565]
+%s: Start value is not numeric [%s]
+
+[339   0x3589]
+%s: Stop value is not numeric [%s]
+
+[340   0x35AC]
+%s: Increment value is not numeric [%s]
+
+[341   0x35D4]
+%s: Duration value is not numeric [%s]
+
+[342   0x35FB]
+%s: Value(s) too large
+
+[343   0x3612]
+%s: Start frequency can't be less than the ending value
+
+[344   0x364A]
+%s: Neither the increment or duration can be zero
+
+[345   0x367C]
+%s: Start frequency cannot be greater than ending value
+
+[346   0x36B4]
+%s: Frequency or duration is not numeric
+
+[347   0x36DD]
+%s: Frequency or duration are too large
+
+[348   0x3705]
+%s: Invalid text window slot number [%s]
+
+[349   0x372E]
+%s: Invalid entry slot value [%s]
+
+[350   0x3750]
+%s: Text window entry slot number too large [%ld]
+
+[351   0x3782]
+%s: Invalid text window entry number [%s]
+
+[352   0x37AC]
+%s: Invalid X value [%s]
+
+[353   0x37C5]
+%s: Invalid Y value [%s]
+
+[354   0x37DE]
+Text Window slot #%d is protected - cannot delete
+
+[355   0x3810]
+Cannot protect current text window slot when it is #0
+
+[356   0x3846]
+Current Button Slot #%d is protected - cannot delete
+
+[357   0x387B]
+Cannot protect current button style slot when it is #0
+
+[358   0x38B2]
+Error obtaining text variable processing buffer
+
+[359   0x38E2]
+Can't open ANSI font file %s
+
+[360   0x38FF]
+Can't read header of ANSI font file %s
+
+[361   0x3926]
+Invalid format of ANSI font file %s
+
+[362   0x394A]
+ANSI font file %s is blank (has no entries)!
+
+[363   0x3977]
+Can't find frame in ANSI font file %s
+
+[364   0x399D]
+Can't read frame %hd from ANSI font file %s
+
+[365   0x39C9]
+Can't locate %hdx%hd font in ANSI font file %s
+
+[366   0x39F8]
+Incomplete %hdx%hd ANSI font in font file %s
+
+[367   0x3A25]
+Can't find %hdx%hd ANSI font bitmap %hd in file %s
+
+[368   0x3A58]
+Can't read %hdx%hd ANSI font bitmap %hd in file %s
+
+[369   0x3A8B]
+Missing %hdx%hd font bitmap #%hd in ANSI font file %s
+
+[370   0x3AC1]
+ANSI font %hdx%hd bitmap cell #%hd NULL in file %s
+
+[371   0x3AF4]
+Can't find font %hdx%hd bitmap table %hd in file %s
+
+[372   0x3B28]
+Virtual memory failure!
+
+[373   0x3B40]
+Can't locate base of ANSI font bitmap table %hd
+
+[374   0x3B70]
+Can't read ANSI font bitmap table %hd
+
+[375   0x3B96]
+No BMP error
+
+
+Diagnostics  376–415
+────────────────────
+
+[376   0x3BA3]
+Bitmap file not found
+
+[377   0x3BB9]
+Invalid bitmap BMP format
+
+[378   0x3BD3]
+Error reading bitmap file data
+
+[379   0x3BF2]
+Insufficient memory for bitmap
+
+[380   0x3C11]
+Can't show compressed bitmaps
+
+[381   0x3C2F]
+Unsupported bitmap capability
+
+[382   0x3C4D]
+Unknown BMP error condition
+
+[383   0x3C69]
+Can't open bitmap file %s
+
+[384   0x3C83]
+Can't create bitmap file %s
+
+[385   0x3C9F]
+Can't convert RIP 1.54 Icon %s to 2.0 BMP format!
+
+[386   0x3CD1]
+1.54 icon file %s has an invalid width - can't convert
+
+[387   0x3D08]
+Can't write bitmap header to file %s
+
+[388   0x3D2D]
+Can't write bitmap palette to file %s
+
+[389   0x3D53]
+Can't read 1.54 ICN file %s
+
+[390   0x3D6F]
+Can't write bitmap data to file %s
+
+[391   0x3D92]
+BGI font virtual memory is corrupted
+
+[392   0x3DB7]
+Can't open BGI font file %s
+
+[393   0x3DD3]
+Can't read BGI font file %s
+
+[394   0x3DEF]
+Error writing to BGI virtual memory with file %s
+
+[395   0x3E20]
+Can't read default color palette resource
+
+[396   0x3E4A]
+Can't reset protected color palette entry #%hd
+
+[397   0x3E79]
+Can't protect color palette zero
+
+[398   0x3E9A]
+Can't open data backup file %s
+
+[399   0x3EB9]
+Can't close data backup file
+
+[400   0x3ED6]
+Data backup file not open
+
+[401   0x3EF0]
+Can't write to data backup file %s
+
+[402   0x3F13]
+Can't read data from backup file %s
+
+[403   0x3F37]
+Can't write blank string to backup file %s
+
+[404   0x3F62]
+Can't write string length to backup file %s
+
+[405   0x3F8E]
+Can't write string data to backup file %s
+
+[406   0x3FB8]
+Can't read string length from backup file %s
+
+[407   0x3FE5]
+Can't read string data from backup file %s
+
+[408   0x4010]
+Can't create data backup file
+
+[409   0x402E]
+Can't write current button style to backup file %s
+
+[410   0x4061]
+Can't write button style table to backup file %s
+
+[411   0x4092]
+Can't write button in-use table to backup file %s
+
+[412   0x40C4]
+Can't write button protection table to backup file %s
+
+[413   0x40FA]
+Can't open data backup file
+
+[414   0x4116]
+Can't read current button style from backup file %s
+
+[415   0x414A]
+Can't read button style table from backup file %s
+
+
+Diagnostics  416–455
+────────────────────
+
+[416   0x417C]
+Can't read button in-use table from backup file %s
+
+[417   0x41AF]
+Can't read button protection table from backup file %s
+
+[418   0x41E6]
+Can't write current graphics style to backup file %s
+
+[419   0x421B]
+Can't write graphics style table to backup file %s
+
+[420   0x424E]
+Can't read current graphics style from backup file %s
+
+[421   0x4284]
+Can't read graphics style table from backup file %s
+
+[422   0x42B8]
+Can't write current text window to backup file %s
+
+[423   0x42EA]
+Can't write current text window query to backup file %s
+
+[424   0x4322]
+Can't write text window %hd's data to backup file %s
+
+[425   0x4357]
+Can't write text window %hd's query to backup file %s
+
+[426   0x438D]
+Can't read current text window from backup file %s
+
+[427   0x43C0]
+Can't read current text window query from backup file %s
+
+[428   0x43F9]
+Can't read text window %hd's data from backup file %s
+
+[429   0x442F]
+Can't read text window %hd's query from backup file %s
+
+[430   0x4466]
+Can't write current color palette to backup file %s
+
+[431   0x449A]
+Can't write color palette table to backup file %s
+
+[432   0x44CC]
+Can't read current color palette from backup file %s
+
+[433   0x4501]
+Can't read color palette table from backup file %s
+
+[434   0x4534]
+Can't write mouse field count to backup file %s
+
+[435   0x4564]
+Can't write mouse field entry query to backup file %s
+
+[436   0x459A]
+Can't write mouse field exit query to backup file %s
+
+[437   0x45CF]
+Can't write mouse field %hd's data to backup file %s
+
+[438   0x4604]
+Can't write mouse field %hd's host command to backup file %s
+
+[439   0x4641]
+Can't write mouse field %hd's checkbox string to backup file %s
+
+[440   0x4681]
+Can't read mouse field count from backup file %s
+
+[441   0x46B2]
+Can't read mouse field entry query from backup file %s
+
+[442   0x46E9]
+Can't read mouse field exit query from backup file %s
+
+[443   0x471F]
+Can't read mouse field %hd's data from backup file %s
+
+[444   0x4755]
+Can't read mouse field %hd's host command from backup file %s
+
+[445   0x4793]
+Can't read mouse field %hd's checkbox string from backup file %s
+
+[446   0x47D4]
+Can't write current environment to backup file %s
+
+[447   0x4806]
+Can't write baud rate emulation value to backup file %s
+
+[448   0x483E]
+Can't write environment table to backup file %s
+
+[449   0x486E]
+Can't read current environment from backup file %s
+
+[450   0x48A1]
+Can't read baud rate emulation value from backup file %s
+
+[451   0x48DA]
+Can't read environment table from backup file %s
+
+[452   0x490B]
+Can't copy data backup file %s to new file %s
+
+[453   0x4939]
+Backup operation failed - all data backup slots in use!
+
+[454   0x4971]
+Can't write port strip-count to backup file %s
+
+[455   0x49A0]
+Can't write port scanline stop table to backup file %s
+
+
+Diagnostics  456–495
+────────────────────
+
+[456   0x49D7]
+Can't write port strip-size table to backup file %s
+
+[457   0x4A0B]
+Can't write port strip-data %hd to backup file %s
+
+[458   0x4A3D]
+Can't read port strip-count from backup file %s
+
+[459   0x4A6D]
+Can't read port scanline stop table from backup file %s
+
+[460   0x4AA5]
+Can't read port strip-size table from backup file %s
+
+[461   0x4ADA]
+Can't read port strip-data %hd from backup file %s
+
+[462   0x4B0D]
+Can't write current port number to backup file %s
+
+[463   0x4B3F]
+Can't write clipboard port number to backup file %s
+
+[464   0x4B73]
+Can't write current port query to backup file %s
+
+[465   0x4BA4]
+Can't write port %hd's type value to backup file %s
+
+[466   0x4BD8]
+Can't write port %hd's flags value to backup file %s
+
+[467   0x4C0D]
+Can't write port %hd's bounding rectangle to backup file %s
+
+[468   0x4C49]
+Can't write port %hd's viewport rectangle to backup file %s
+
+[469   0x4C85]
+Can't write port %hd's 'copy occurred' to backup file %s
+
+[470   0x4CBE]
+Can't write port %hd's copy source rectangle to backup file %s
+
+[471   0x4CFD]
+Can't write port %hd's copy dest rectangle to backup file %s
+
+[472   0x4D3A]
+Can't write port %hd's query to backup file %s
+
+[473   0x4D69]
+Can't write port %hd's bitmap data to backup file %s
+
+[474   0x4D9E]
+Can't read current port number from backup file %s
+
+[475   0x4DD1]
+Can't read clipboard port number from backup file %s
+
+[476   0x4E06]
+Can't read current port query from backup file %s
+
+[477   0x4E38]
+Can't read port %hd's type value from backup file %s
+
+[478   0x4E6D]
+Can't read port %hd's flags value from backup file %s
+
+[479   0x4EA3]
+Can't read port %hd's bounding rectangle from backup file %s
+
+[480   0x4EE0]
+Can't read port %hd's viewport rectangle from backup file %s
+
+[481   0x4F1D]
+Can't read port %hd's 'copy occurred' from backup file %s
+
+[482   0x4F57]
+Can't read port %hd's copy source rectangle from backup file %s
+
+[483   0x4F97]
+Can't read port %hd's copy dest rectangle from backup file %s
+
+[484   0x4FD5]
+Can't read port %hd's query from backup file %s
+
+[485   0x5005]
+Can't read port %hd's bitmap data from backup file %s
+
+[486   0x503B]
+Can't write current palette to screen backup file %s
+
+[487   0x5070]
+Can't write graphics screen to backup file %s
+
+[488   0x509E]
+Can't read current palette from screen backup file %s
+
+[489   0x50D4]
+Can't read graphics screen from backup file %s
+
+[490   0x5103]
+Data backup stack is not in use
+
+[491   0x5123]
+Data backup stack is empty!
+
+[492   0x513F]
+Can't delete protected environment data table entry!
+
+[493   0x5174]
+Can't protect environment data table entry #0
+
+[494   0x51A2]
+Can't find BGI font file %s
+
+[495   0x51BE]
+FONT ERROR: %s
+
+
+Diagnostics  496–535
+────────────────────
+
+[496   0x51CD]
+Can't protect graphics style data table entry zero!
+
+[497   0x5201]
+Can't delete a protected graphics style data table entry!
+
+[498   0x523B]
+Can't locate local RIPscrip scene file %s
+
+[499   0x5265]
+Can't open local RIPscrip scene file %s
+
+[500   0x528D]
+Error reading local RIPscrip scene file %s
+
+[501   0x52B8]
+Please select one of the hilighted Buttons first
+
+[502   0x52E9]
+Can't decode button host command string
+
+[503   0x5311]
+Snapshot button failure
+
+[504   0x5329]
+Can't delete graphics port #0
+
+[505   0x5347]
+Can't redefine a protected drawing port
+
+[506   0x536F]
+Insufficient offscreen image data for offscreen drawing port
+
+[507   0x53AC]
+Couldn't create offscreen drawing port.  Insufficient resources
+
+[508   0x53EC]
+Can't create drawing port #0
+
+[509   0x5409]
+Rectangles out of range in 'port copy' command
+
+[510   0x5438]
+Can't delete snapshot drawing port
+
+[511   0x545B]
+Can't create snapshot drawing port
+
+[512   0x547E]
+Please enter a value.
+
+[513   0x5494]
+You must enter a response for this text variable
+
+[514   0x54C5]
+Can't locate database offset %ld
+
+[515   0x54E6]
+Can't read from database at offset %ld
+
+[516   0x550D]
+Can't write to database at offset %ld
+
+[517   0x5533]
+Can't read database index
+
+[518   0x554D]
+Can't read first database record
+
+[519   0x556E]
+Can't write first database record
+
+[520   0x5590]
+Can't locate database index
+
+[521   0x55AC]
+Can't update database header
+
+[522   0x55C9]
+Can't write database index
+
+[523   0x55E4]
+Illegal database index location
+
+[524   0x5604]
+Can't read base database index
+
+[525   0x5623]
+Can't write base database index
+
+[526   0x5643]
+Can't find first database index
+
+[527   0x5663]
+Can't read database index key field
+
+[528   0x5687]
+Can't build unsorted database index
+
+[529   0x56AB]
+Can't sort database index
+
+[530   0x56C5]
+Can't rebuild database index hash table
+
+[531   0x56ED]
+Can't create database file %s
+
+[532   0x570B]
+Can't create database index in file %s
+
+[533   0x5732]
+Can't open database file %s
+
+[534   0x574E]
+File %s is not a valid RIPscrip database file
+
+[535   0x577C]
+Database is corrupted - Try deleting RIPSCRIP.DB
+
+
+Diagnostics  536–575
+────────────────────
+
+[536   0x57AD]
+Can't resize database index.
+
+[537   0x57CA]
+Can't collapse database index
+
+[538   0x57E8]
+Can't get database record
+
+[539   0x5802]
+Can't append record to database
+
+[540   0x5822]
+Database index is corrupted - try deleting RIPSCRIP.DB
+
+[541   0x5859]
+Can't read last database record
+
+[542   0x5879]
+Can't relocate last database record
+
+[543   0x589D]
+Can't read database header
+
+[544   0x58B8]
+Can't delete protected text window
+
+[545   0x58DB]
+Data Security Activated
+
+[546   0x58F3]
+Upload file(s) '%s'?
+
+[547   0x5908]
+The host wants to delete the variable %s.  Proceed?
+
+[548   0x593C]
+Please enter: '%s'
+
+[549   0x594F]
+Enter data for '%s'...
+
+[550   0x5966]
+Can't get current Window DC
+
+[551   0x5982]
+Choose one of the following:
+
+[552   0x599F]
+The ripGetDisplayRect() callback has not been defined
+
+[553   0x59D5]
+The RIPscrip callback system must be initialized first!
+
+[554   0x5A0D]
+Can't open RIPscrip resource file RIPscrip.res
+
+[555   0x5A3C]
+Unable to get DLL install directory
+
+[556   0x5A60]
+Unable to change to current working directory
+
+[557   0x5A8E]
+Unable to initialize environment system
+
+[558   0x5AB6]
+Unable to initialize color system
+
+[559   0x5AD8]
+Unable to initialize RIPscrip parser
+
+[560   0x5AFD]
+Unable to initialize graphics style system
+
+[561   0x5B28]
+Unable to initialize button style system
+
+[562   0x5B51]
+Unable to initialize text window system
+
+[563   0x5B79]
+Unable to initialize vector font system
+
+[564   0x5BA1]
+Unable to initialize mouse field system
+
+[565   0x5BC9]
+Unable to initialize text variable system
+
+[566   0x5BF3]
+Unable to initialize port system
+
+[567   0x5C14]
+Unable to initialize ansi system
+
+[568   0x5C35]
+Unable to allocate argument memory
+
+[569   0x5C58]
+Unable to allocate clipboard memory
+
+[570   0x5C7C]
+Unable to allocate polypoint buffer memory
+
+[571   0x5CA7]
+Unable to allocate general buffer memory
+
+[572   0x5CD0]
+Unable to initialize text variable database
+
+[573   0x5CFC]
+Unable to create viewport clipping rectangle
+
+[574   0x5D29]
+Unable to create current brush
+
+[575   0x5D48]
+Unable to uninitialize text window system
+
+
+Diagnostics  576–615
+────────────────────
+
+[576   0x5D72]
+Unable to get audio settings
+
+[577   0x5D8F]
+Unable to open input file
+
+[578   0x5DA9]
+Unable to get screen port
+
+[579   0x5DC3]
+Unable to load original bitmap into port
+
+[580   0x5DEC]
+Unable to load temporary bitmap into port
+
+[581   0x5E16]
+Unable to create temporary bitmap
+
+[582   0x5E38]
+Unable to get client rectangle
+
+[583   0x5E57]
+Unable to blit image to target
+
+[584   0x5E76]
+Unable to write backup screen to file
+
+[585   0x5E9C]
+Unable to initialize picklist
+
+[586   0x5EBA]
+Unable to allocate string buffer
+
+[587   0x5EDB]
+Unable to seek to specified location
+
+[588   0x5F00]
+Unable to read the buffer
+
+[589   0x5F1A]
+Unable to write the buffer
+
+[590   0x5F35]
+Unable to find index
+
+[591   0x5F4A]
+Unable to read new index location
+
+[592   0x5F6C]
+Unable to read first record
+
+[593   0x5F88]
+Unable to write first record
+
+[594   0x5FA5]
+Unable to locate index entry
+
+[595   0x5FC2]
+Unable to update header
+
+[596   0x5FDA]
+Unable to write index entry
+
+[597   0x5FF6]
+Illegal database offset
+
+[598   0x600E]
+Unable to read index past current location
+
+[599   0x6039]
+Unable to write new index
+
+[600   0x6053]
+Unable to read the base index entry
+
+[601   0x6077]
+Unable to read the current index entry
+
+[602   0x609E]
+Unable to write base index entry
+
+[603   0x60BF]
+Unable to write current index entry
+
+[604   0x60E3]
+Unable to seek to first index entry
+
+[605   0x6107]
+Unable to read the index entry
+
+[606   0x6126]
+Unable to read the key field
+
+[607   0x6143]
+Unable to write out the index entry
+
+[608   0x6167]
+Unable to sort unsorted index
+
+[609   0x6185]
+Unable to write database header
+
+[610   0x61A5]
+Unable to read the header area
+
+[611   0x61C4]
+Header string doesnt match
+
+[612   0x61DF]
+Illegal database identification value
+
+[613   0x6205]
+Unable to perform any operation
+
+[614   0x6225]
+Unable to resize database
+
+[615   0x623F]
+Unable to move index table
+
+
+Diagnostics  616–655
+────────────────────
+
+[616   0x625A]
+Unable to read any indices
+
+[617   0x6275]
+Found index but failed to read entry
+
+[618   0x629A]
+Unable to write the index table
+
+[619   0x62BA]
+Unable to update record
+
+[620   0x62D2]
+Unable to locate index in the current record
+
+[621   0x62FF]
+Unable to read the last record
+
+[622   0x631E]
+Unable to move the index entry
+
+[623   0x633D]
+Unable to create fill pattern brush
+
+[624   0x6361]
+Unable to load palette into offscreen port
+
+[625   0x638C]
+Unable to realize palette
+
+[626   0x63A6]
+Unable to animate palette
+
+[627   0x63C0]
+Unable to create fill pattern bitmap
+
+[628   0x63E5]
+Unable to remove brush from port
+
+[629   0x6406]
+Unable to remove bitmap from port
+
+[630   0x6428]
+Unable to create new brush
+
+[631   0x6443]
+Unable to load previous palette into port
+
+[632   0x646D]
+Unable to lock memory
+
+[633   0x6483]
+Unable to create bitmap palette
+
+[634   0x64A3]
+Unable to create current palette
+
+[635   0x64C4]
+Unable to create custom palette
+
+[636   0x64E4]
+Unable to create default palette
+
+[637   0x6505]
+Unable to find matching font cells
+
+[638   0x6528]
+Unable to create ANSI Font
+
+[639   0x6543]
+Unable to set rectangle
+
+[640   0x655B]
+Unable to create region 0
+
+[641   0x6575]
+Unable to create region 1
+
+[642   0x658F]
+Unable to create region 2
+
+[643   0x65A9]
+Unable to create combined region
+
+[644   0x65CA]
+Unable to create current pen
+
+[645   0x65E7]
+Unable to obtain color palette information
+
+[646   0x6612]
+Color map is empty
+
+[647   0x6625]
+Unable to start JPEG output
+
+[648   0x6641]
+Unable to create JPEG Palette
+
+[649   0x665F]
+Unable to lock DIB handle
+
+[650   0x6679]
+Unknown JPEG State
+
+[651   0x668C]
+Unable to initialize scanline input buffer
+
+[652   0x66B7]
+Unable to get DIB bits address
+
+[653   0x66D6]
+Unable to destroy DIB bitmap
+
+[654   0x66F3]
+Unable to create DIB bitmap
+
+[655   0x670F]
+Unable to create JPEG horizontal scaling table
+
+
+Diagnostics  656–695
+────────────────────
+
+[656   0x673E]
+Unable to create JPEG vertical scaling table
+
+[657   0x676B]
+Unable to open specified file
+
+[658   0x6789]
+File was never opened
+
+[659   0x679F]
+Source pointer is invalid
+
+[660   0x67B9]
+Source buffer is invalid
+
+[661   0x67D2]
+Error reading input file
+
+[662   0x67EB]
+Memory overflow
+
+[663   0x67FB]
+Unable to initialize source function
+
+[664   0x6820]
+Unable to initialize source pointer
+
+[665   0x6844]
+Unable to initialize source buffer
+
+[666   0x6867]
+Viewport is disabled
+
+[667   0x687C]
+Images are disabled
+
+[668   0x6890]
+Lower right corner is invalid
+
+[669   0x68AE]
+Unable to locate specified file
+
+[670   0x68CE]
+Slot is empty
+
+[671   0x68DC]
+Unable to open file - can't write data
+
+[672   0x6903]
+Unable to open file - can't read data
+
+[673   0x6929]
+Unable to read data from backup file
+
+[674   0x694E]
+Unable to write to backup - no string available
+
+[675   0x697E]
+Unable to get bitmap bits
+
+[676   0x6998]
+Unable to create port bitmap
+
+[677   0x69B5]
+Unable to write bitmap type value to backup
+
+[678   0x69E1]
+Unable to write bitmap width value to backup
+
+[679   0x6A0E]
+Unable to write bitmap height value to backup
+
+[680   0x6A3C]
+Unable to write bitmap byte width to backup
+
+[681   0x6A68]
+Unable to write bitmap bit planes to backup
+
+[682   0x6A94]
+Unable to write bitmap bits per pixel to backup
+
+[683   0x6AC4]
+Unable to allocate bitmap memory
+
+[684   0x6AE5]
+Unable to write bitmap data to backup
+
+[685   0x6B0B]
+Unable to get bitmap information
+
+[686   0x6B2C]
+Unable to read bitmap type value from backup
+
+[687   0x6B59]
+Unable to read bitmap width value from backup
+
+[688   0x6B87]
+Unable to read bitmap height value from backup
+
+[689   0x6BB6]
+Unable to read bitmap byte width from backup
+
+[690   0x6BE3]
+Unable to read bitmap bit planes from backup
+
+[691   0x6C10]
+Unable to read bitmap bits per pixel from backup
+
+[692   0x6C41]
+Unable to read bitmap data from backup
+
+[693   0x6C68]
+Unable to write button style to backup
+
+[694   0x6C8F]
+Unable to write button style table to backup
+
+[695   0x6CBC]
+Unable to write button style when port is in use
+
+
+Diagnostics  696–735
+────────────────────
+
+[696   0x6CED]
+Unable to write button style port to backup
+
+[697   0x6D19]
+Unable to read current button style from backup
+
+[698   0x6D49]
+Unable to read button style table from backup
+
+[699   0x6D77]
+Unable to read button style flags from backup
+
+[700   0x6DA5]
+Unable to read button style protection flag from backup
+
+[701   0x6DDD]
+Unable to write current graphics style to backup
+
+[702   0x6E0E]
+Unable to write graphics style table to backup
+
+[703   0x6E3D]
+Unable to read current graphics style from backup
+
+[704   0x6E6F]
+Unable to read graphics style table from backup
+
+[705   0x6E9F]
+Unable to write drawing port to backup
+
+[706   0x6EC6]
+Unable to write clipboard port number to backup
+
+[707   0x6EF6]
+Unable to write out viewport query to backup
+
+[708   0x6F23]
+Unable to write port number value to backup
+
+[709   0x6F4F]
+Unable to write port rectangle to backup
+
+[710   0x6F78]
+Unable to write port width to backup
+
+[711   0x6F9D]
+Unable to write port height to backup
+
+[712   0x6FC3]
+Unable to write port copy flag to backup
+
+[713   0x6FEC]
+Unable to write port source rect to backup
+
+[714   0x7017]
+Unable to write port destination rect to backup
+
+[715   0x7047]
+Unable to write port clipping rect to backup
+
+[716   0x7074]
+Unable to write port image rect to backup
+
+[717   0x709E]
+Unable to write port image flags to backup
+
+[718   0x70C9]
+Unable to write port viewport query to backup
+
+[719   0x70F7]
+Unable to write port map flags to backup
+
+[720   0x7120]
+Unable to write port pixel map to backup
+
+[721   0x7149]
+Unable to read clipboard port number from backup
+
+[722   0x717A]
+Unable to read out viewport query from backup
+
+[723   0x71A8]
+Unable to read port number value from backup
+
+[724   0x71D5]
+Unable to read port rectangle from backup
+
+[725   0x71FF]
+Unable to read port width from backup
+
+[726   0x7225]
+Unable to read port height from backup
+
+[727   0x724C]
+Unable to read port copy flag from backup
+
+[728   0x7276]
+Unable to read port source rect from backup
+
+[729   0x72A2]
+Unable to read port destination rect from backup
+
+[730   0x72D3]
+Unable to read port clipping rect from backup
+
+[731   0x7301]
+Unable to read port image rect from backup
+
+[732   0x732C]
+Unable to read port image flags from backup
+
+[733   0x7358]
+Unable to read port viewport query from backup
+
+[734   0x7387]
+Unable to read port map flags from backup
+
+[735   0x73B1]
+Unable to read port pixel map from backup
+
+
+Diagnostics  736–775
+────────────────────
+
+[736   0x73DB]
+Unable to set bitmap bits
+
+[737   0x73F5]
+Unable to write text window data to backup
+
+[738   0x7420]
+Unable to write string to backup
+
+[739   0x7441]
+Unable to write text window table to backup
+
+[740   0x746D]
+Unable to write text query to backup
+
+[741   0x7492]
+Unable to read text window data from backup
+
+[742   0x74BE]
+Unable to read string from backup
+
+[743   0x74E0]
+Unable to read text window table from backup
+
+[744   0x750D]
+Unable to read text query from backup
+
+[745   0x7533]
+Unable to write out current color entry to backup
+
+[746   0x7565]
+Unable to write out actual color table to backup
+
+[747   0x7596]
+Unable to read out current color entry from backup
+
+[748   0x75C9]
+Unable to read out actual color table from backup
+
+[749   0x75FB]
+Unable to write out number of mouse fields to backup
+
+[750   0x7630]
+Unable to write out mouse query 0 to backup
+
+[751   0x765C]
+Unable to write out mouse query 1 to backup
+
+[752   0x7688]
+Unable to write out mouse data structure to backup
+
+[753   0x76BB]
+Unable to write out mouse command string to backup
+
+[754   0x76EE]
+Unable to write out mouse check box to backup
+
+[755   0x771C]
+Unable to read out number of mouse fields from backup
+
+[756   0x7752]
+Unable to read out mouse query 0 from backup
+
+[757   0x777F]
+Unable to read out mouse query 1 from backup
+
+[758   0x77AC]
+Unable to read out mouse data structure from backup
+
+[759   0x77E0]
+Unable to read out mouse command string from backup
+
+[760   0x7814]
+Unable to read out mouse check box from backup
+
+[761   0x7843]
+Unable to write out current slot number to backup
+
+[762   0x7875]
+Unable to write out baud rate emulation to backup
+
+[763   0x78A7]
+Unable to write out environment table to backup
+
+[764   0x78D7]
+Unable to read current slot number from backup
+
+[765   0x7906]
+Unable to read baud rate emulation from backup
+
+[766   0x7935]
+Unable to read environment table from backup
+
+[767   0x7962]
+Unable to write color palettes RGB table to backup
+
+[768   0x7995]
+Unable to write screen port to backup
+
+[769   0x79BB]
+Unable to read color palettes RGB table from backup
+
+[770   0x79EF]
+Unable to read screen port from backup
+
+[771   0x7A16]
+No function is set for specified slot
+
+[772   0x7A3C]
+Unable to delete slot
+
+[773   0x7A52]
+Cannot protect the base slot area
+
+[774   0x7A74]
+Cannot unprotect the base slot area
+
+[775   0x7A98]
+Unable to copy slot to another slot
+
+
+Commands and diagnostics  776–837
+─────────────────────────────────
+
+[776   0x7ABC]
+A maximum number of slot objects has been reached
+
+[777   0x7AEE]
+Destination slot is in use
+
+[778–800   0x7B09]
+RIP_Arc
+
+[801   0x7B11]
+RIP_BackColor
+
+[802   0x7B1F]
+RIP_Bar
+
+[803   0x7B27]
+RIP_Bezier
+
+[804   0x7B32]
+RIP_Circle
+
+[805   0x7B3D]
+RIP_Color
+
+[806   0x7B47]
+RIP_EraseEOL
+
+[807   0x7B54]
+RIP_EraseView
+
+[808   0x7B62]
+RIP_ExtendedFontStyle
+
+[809   0x7B78]
+RIP_ExtendedTextWindow
+
+[810   0x7B8F]
+RIP_EraseWindow
+
+[811   0x7B9F]
+RIP_FilledCircle
+
+[812   0x7BB0]
+RIP_FilledOval
+
+[813   0x7BBF]
+RIP_FilledPolygon
+
+[814   0x7BD1]
+RIP_FilledRectangle
+
+[815   0x7BE5]
+RIP_FilledRoundedRect
+
+[816   0x7BFB]
+RIP_FillPattern
+
+[817   0x7C0B]
+RIP_FillStyle
+
+[818   0x7C19]
+RIP_FontAttrib
+
+[819   0x7C28]
+RIP_FontStyle
+
+[820   0x7C36]
+RIP_GotoXY
+
+[821   0x7C41]
+RIP_Home
+
+[822   0x7C4A]
+RIP_Line
+
+[823   0x7C53]
+RIP_LineStyle
+
+[824   0x7C61]
+RIP_Move
+
+[825   0x7C6A]
+RIP_OneDrawingPalette
+
+[826   0x7C80]
+RIP_OnePalette
+
+[827   0x7C8F]
+RIP_OvalArc
+
+[828   0x7C9B]
+RIP_OvalPieSlice
+
+[829   0x7CAC]
+RIP_PieSlice
+
+[830   0x7CB9]
+RIP_Pixel
+
+[831   0x7CC3]
+RIP_Point
+
+[832   0x7CCD]
+RIP_Polygon
+
+[833   0x7CD9]
+RIP_Polyline
+
+[834   0x7CE6]
+RIP_Rectangle
+
+[835   0x7CF4]
+RIP_ResetWindows
+
+[836   0x7D05]
+RIP_RoundedRect
+
+[837   0x7D15]
+RIP_SetBaseMath
+
+
+Commands and diagnostics  838–877
+─────────────────────────────────
+
+[838   0x7D25]
+RIP_SetBorder
+
+[839   0x7D33]
+RIP_SetCoordinateSize
+
+[840   0x7D49]
+RIP_SetColorMode
+
+[841   0x7D5A]
+RIP_SetDrawingPalette
+
+[842   0x7D70]
+RIP_SetPalette
+
+[843   0x7D7F]
+RIP_SetWorldFrame
+
+[844   0x7D91]
+RIP_Text
+
+[845   0x7D9A]
+RIP_TextMetric
+
+[846   0x7DA9]
+RIP_TextWindow
+
+[847   0x7DB8]
+RIP_TextXY
+
+[848   0x7DC3]
+RIP_Viewport
+
+[849   0x7DD0]
+RIP_WriteMode
+
+[850   0x7DDE]
+RIP_BeginText
+
+[851   0x7DEC]
+RIP_Button
+
+[852   0x7DF7]
+RIP_ButtonStyle
+
+[853   0x7E07]
+RIP_CopyBlit
+
+[854   0x7E14]
+RIP_Define
+
+[855   0x7E1F]
+RIP_EndText
+
+[856   0x7E2B]
+RIP_FileQuery
+
+[857   0x7E39]
+RIP_GetImage
+
+[858   0x7E46]
+RIP_Image
+
+[859   0x7E50]
+RIP_ImageStyle
+
+[860   0x7E5F]
+RIP_KillEnclosedMouseFields
+
+[861   0x7E7B]
+RIP_KillMouseFields
+
+[862   0x7E8F]
+RIP_LoadBitmap
+
+[863   0x7E9E]
+RIP_LoadIcon
+
+[864   0x7EAB]
+RIP_Mouse
+
+[865   0x7EB5]
+RIP_PlayAudio
+
+[866   0x7EC3]
+RIP_PutImage
+
+[867   0x7ED0]
+RIP_Query
+
+[868   0x7EDA]
+RIP_ReadScene
+
+[869   0x7EE8]
+RIP_RegionText
+
+[870   0x7EF7]
+RIP_Scroll
+
+[871   0x7F02]
+RIP_SelectArticle
+
+[872   0x7F14]
+RIP_SetMouseCursor
+
+[873   0x7F27]
+RIP_WriteIcon
+
+[874   0x7F35]
+RIP_PortCopy
+
+[875   0x7F42]
+RIP_PortDefine
+
+[876   0x7F51]
+RIP_PortDelete
+
+[877   0x7F60]
+RIP_PortWrite
+
+
+Commands and diagnostics  878–917
+─────────────────────────────────
+
+[878   0x7F6E]
+RIP_SetRefresh
+
+[879   0x7F7D]
+RIP_SwitchButtonStyle
+
+[880   0x7F93]
+RIP_SwitchDirectory
+
+[881   0x7FA7]
+RIP_SwitchEnvironment
+
+[882   0x7FBD]
+RIP_SwitchPalette
+
+[883   0x7FCF]
+RIP_SwitchPort
+
+[884   0x7FDE]
+RIP_SwitchStyle
+
+[885   0x7FEE]
+RIP_SwitchTextWindow
+
+[886   0x8003]
+RIP_BaudEmulation
+
+[887   0x8015]
+RIP_EnterBlockMode
+
+[888   0x8028]
+RIP_BeginEncodedStream
+
+[889   0x803F]
+textWindowDefineStandard
+
+[890   0x8058]
+vectorText
+
+[891   0x8063]
+textWindowDefineBounds
+
+[892   0x807A]
+polyBezier,
+
+[893   0x8086]
+ripHeaderValidParms
+
+[894   0x809A]
+ripButtonDraw
+
+[895   0x80A8]
+defineProcess
+
+[896   0x80B6]
+defineProcessData
+
+[897   0x80C8]
+mouseKillFieldBoundary
+
+[898   0x80DF]
+imageWallpaper
+
+[899   0x80EE]
+refreshAssignCommand
+
+[900   0x8103]
+hostCommandTemplateChain
+
+[901   0x811C]
+hostCommandFindDelimiter
+
+[902   0x8135]
+hostCommandProcessBlock
+
+[903   0x814D]
+templateCreateCheckBox
+
+[904   0x8164]
+templateCreate
+
+[905   0x8173]
+textVarInit
+
+[906   0x817F]
+ripCallbackInit
+
+[907   0x818F]
+textVarRegister
+
+[908   0x819F]
+ripTextVarGetBuffer
+
+[909   0x81B3]
+ansiFontFileOpen
+
+[910   0x81C4]
+ansiLowLevelLoadFont
+
+[911   0x81D9]
+bmpConvertOldIconFormat
+
+[912   0x81F1]
+bgiSetFontStyle
+
+[913   0x8201]
+bgiInitFontSystem
+
+[914   0x8213]
+ripInitColorSystem
+
+[915   0x8226]
+colorTableReset
+
+[916   0x8236]
+colorTableProtect
+
+[917   0x8248]
+paletteSlotProtect
+
+
+Function names  918–957
+───────────────────────
+
+[918   0x825B]
+backupOpenFile
+
+[919   0x826A]
+backupCloseFile
+
+[920   0x827A]
+backupWriteData
+
+[921   0x828A]
+backupReadData
+
+[922   0x8299]
+backupWriteString
+
+[923   0x82AB]
+backupReadString
+
+[924   0x82BC]
+backupWriteButtonStyle
+
+[925   0x82D3]
+backupReadButtonStyle
+
+[926   0x82E9]
+backupWriteGraphicsStyle
+
+[927   0x8302]
+backupReadGraphicsStyle
+
+[928   0x831A]
+backupWriteTextWindow
+
+[929   0x8330]
+backupReadTextWindow
+
+[930   0x8345]
+backupWriteColorPalette
+
+[931   0x835D]
+backupReadColorPalette
+
+[932   0x8374]
+backupWriteMouseField
+
+[933   0x838A]
+backupReadMouseField
+
+[934   0x839F]
+backupWriteEnvironment
+
+[935   0x83B6]
+backupReadEnvironment
+
+[936   0x83CC]
+backupCopySlotToAnotherSlot
+
+[937   0x83E8]
+backupPushBaseArea
+
+[938   0x83FB]
+backupPeekDataSlot
+
+[939   0x840E]
+backupPushDataSlot
+
+[940   0x8421]
+backupCopySlot
+
+[941   0x8430]
+backupSlotDelete
+
+[942   0x8441]
+backupPeek
+
+[943   0x844C]
+backupWritePort
+
+[944   0x845C]
+backupReadPort
+
+[945   0x846B]
+backupWriteDrawingPort
+
+[946   0x8482]
+backupReadDrawingPort
+
+[947   0x8498]
+backupWriteScreen
+
+[948   0x84AA]
+backupReadScreen
+
+[949   0x84BB]
+backupWriteScreenPort
+
+[950   0x84D1]
+backupReadScreenPort
+
+[951   0x84E6]
+backupRead
+
+[952   0x84F1]
+backupPop
+
+[953   0x84FB]
+backupProtect
+
+[954   0x8509]
+backupQueryProtect
+
+[955   0x851C]
+backupReadBaseArea
+
+[956   0x852F]
+backupPeekBaseArea
+
+[957   0x8542]
+backupPeekDataArea
+
+
+Function names  958–997
+───────────────────────
+
+[958   0x8555]
+backupWriteSlotToBase
+
+[959   0x856B]
+initRIPscripParser
+
+[960   0x857E]
+environmentDelete
+
+[961   0x8590]
+environmentProtect
+
+[962   0x85A3]
+styleSlotProtect
+
+[963   0x85B4]
+styleSlotDelete
+
+[964   0x85C4]
+graphicsStyleInitSystem
+
+[965   0x85DC]
+queryDefineResident
+
+[966   0x85F0]
+queryProcess
+
+[967   0x85FD]
+clearLocalPlaybackQueue
+
+[968   0x8615]
+ripExecuteLocalRipFile
+
+[969   0x862C]
+ripLocalFilePlayback
+
+[970   0x8641]
+hostCommandProcessCodes
+
+[971   0x8659]
+tempStringInit
+
+[972   0x8668]
+buttonStyleSlotProtect
+
+[973   0x867F]
+buttonStyleSlotDelete
+
+[974   0x8695]
+portDelete
+
+[975   0x86A0]
+portInit
+
+[976   0x86A9]
+portProtect
+
+[977   0x86B5]
+portSwitch
+
+[978   0x86C0]
+portInitSystem
+
+[979   0x86CF]
+RectTrimToFit
+
+[980   0x86DD]
+portCopy
+
+[981   0x86E6]
+clipBoardGetImage
+
+[982   0x86F8]
+clipBoardPutImage
+
+[983   0x870A]
+validateIntraTableCopyParms
+
+[984   0x8726]
+copyIntraTableCopy
+
+[985   0x8739]
+validateDataTableCopyParms
+
+[986   0x8754]
+validateBaseAreaCopyParms
+
+[987   0x876E]
+validatePopCopyParms
+
+[988   0x8783]
+copyPopStack
+
+[989   0x8790]
+validateDataSaveSlotCopyParms
+
+[990   0x87AE]
+copyDataSaveSlot
+
+[991   0x87BF]
+copyPerformDataSaveSlotCopy
+
+[992   0x87DB]
+tvarProcCOPY
+
+[993   0x87E8]
+copyPerformIntraTableCopy
+
+[994   0x8802]
+tvarProcProtect
+
+[995   0x8812]
+tvarProcM
+
+[996   0x881C]
+tvarProcMCURSOR
+
+[997   0x882C]
+tvarProcMKILL
+
+
+Text variables and helpers  998–1037
+────────────────────────────────────
+
+[998   0x883A]
+tvarProcMSTAT
+
+[999   0x8848]
+tvarProcRMF
+
+[1000   0x8854]
+tvarProcSMF
+
+[1001   0x8860]
+tvarProcX
+
+[1002   0x886A]
+tvarProcXY
+
+[1003   0x8875]
+tvarProcXYM
+
+[1004   0x8881]
+tvarProcY
+
+[1005   0x888B]
+infoProcessKeyword
+
+[1006   0x889E]
+tvarProcTERMINFO
+
+[1007   0x88AF]
+tvarProcRIPVER
+
+[1008   0x88BE]
+tvarProcBACKSTAT
+
+[1009   0x88CF]
+tvarProcRESTOREALL
+
+[1010   0x88E2]
+tvarProcSAVEALL
+
+[1011   0x88F2]
+tvarProcCOORDSIZE
+
+[1012   0x8904]
+tvarProcRESX
+
+[1013   0x8911]
+tvarProcRESY
+
+[1014   0x891E]
+tvarProcWORLD
+
+[1015   0x892C]
+tvarProcWORLDH
+
+[1016   0x893B]
+tvarProcWORLDW
+
+[1017   0x894A]
+tvarProcPCB
+
+[1018   0x8956]
+tvarProcRCB
+
+[1019   0x8962]
+tvarProcSCB
+
+[1020   0x896E]
+tvarProcSHIFT
+
+[1021   0x897C]
+tvarProcCTRL
+
+[1022   0x8989]
+tvarProcD
+
+[1023   0x8993]
+tvarProcFIELDID
+
+[1024   0x89A3]
+tvarProcFILEDEL
+
+[1025   0x89B3]
+tvarProcHOSTDIR
+
+[1026   0x89C3]
+tvarProcNOREFRESH
+
+[1027   0x89D5]
+tvarProcNULL
+
+[1028   0x89E2]
+tvarProcREFRESH
+
+[1029   0x89F2]
+tvarProcRBS
+
+[1030   0x89FE]
+tvarProcRGS
+
+[1031   0x8A0A]
+tvarProcSBS
+
+[1032   0x8A16]
+tvarProcSGS
+
+[1033   0x8A22]
+tvarProcXFER
+
+[1034   0x8A2F]
+tvarProcCOLORMODE
+
+[1035   0x8A41]
+tvarProcCOLORS
+
+[1036   0x8A50]
+tvarProcISPALETTE
+
+[1037   0x8A62]
+tvarProcPALENTRY
+
+
+Text variables and helpers  1038–1077
+─────────────────────────────────────
+
+[1038   0x8A73]
+tvarProcRCP
+
+[1039   0x8A7F]
+tvarProcCUR
+
+[1040   0x8A8B]
+resetKeywordSOFT
+
+[1041   0x8A9C]
+resetKeywordHARD
+
+[1042   0x8AAD]
+resetKeywordMCURSOR
+
+[1043   0x8AC1]
+resetKeywordKEYBOARD
+
+[1044   0x8AD6]
+resetKeywordSOUND
+
+[1045   0x8AE8]
+resetParseParameter
+
+[1046   0x8AFC]
+ripFunc_resetKeywordTV
+
+[1047   0x8B13]
+resetKeywordQUERY
+
+[1048   0x8B25]
+tvarProcRESET
+
+[1049   0x8B33]
+tvarProcBASEMATH
+
+[1050   0x8B44]
+tvarProcBAUDEMUL
+
+[1051   0x8B55]
+tvarProcCOMPAT
+
+[1052   0x8B64]
+tvarProcRENV
+
+[1053   0x8B71]
+tvarProcSENV
+
+[1054   0x8B7E]
+tvarProcTEXTXY
+
+[1055   0x8B8D]
+tvarProcINUSE
+
+[1056   0x8B9B]
+tvarProcALARM
+
+[1057   0x8BA9]
+tvarProcBEEP
+
+[1058   0x8BB6]
+tvarProcBLIP
+
+[1059   0x8BC3]
+tvarProcMUSIC
+
+[1060   0x8BD1]
+tvarProcPHASER
+
+[1061   0x8BE0]
+tvarProcREVPHASER
+
+[1062   0x8BF2]
+tvarProcT
+
+[1063   0x8BFC]
+tvarProcCLS
+
+[1064   0x8C08]
+tvarProcRESTORE
+
+[1065   0x8C18]
+tvarProcRESTORE0
+
+[1066   0x8C29]
+tvarProcRESTORE1
+
+[1067   0x8C3A]
+tvarProcRESTORE2
+
+[1068   0x8C4B]
+tvarProcRESTORE3
+
+[1069   0x8C5C]
+tvarProcRESTORE4
+
+[1070   0x8C6D]
+tvarProcRESTORE5
+
+[1071   0x8C7E]
+tvarProcRESTORE6
+
+[1072   0x8C8F]
+tvarProcRESTORE7
+
+[1073   0x8CA0]
+tvarProcRESTORE8
+
+[1074   0x8CB1]
+tvarProcRESTORE9
+
+[1075   0x8CC2]
+tvarProcSAVE
+
+[1076   0x8CCF]
+tvarProcSAVE0
+
+[1077   0x8CDD]
+tvarProcSAVE1
+
+
+Text variables and helpers  1078–1117
+─────────────────────────────────────
+
+[1078   0x8CEB]
+tvarProcSAVE2
+
+[1079   0x8CF9]
+tvarProcSAVE3
+
+[1080   0x8D07]
+tvarProcSAVE4
+
+[1081   0x8D15]
+tvarProcSAVE5
+
+[1082   0x8D23]
+tvarProcSAVE6
+
+[1083   0x8D31]
+tvarProcSAVE7
+
+[1084   0x8D3F]
+tvarProcSAVE8
+
+[1085   0x8D4D]
+tvarProcSAVE9
+
+[1086   0x8D5B]
+tvarProcISPROT
+
+[1087   0x8D6A]
+textVarParseTwinParms
+
+[1088   0x8D80]
+tvarProcATW
+
+[1089   0x8D8C]
+tvarProcCOFF
+
+[1090   0x8D99]
+tvarProcCON
+
+[1091   0x8DA5]
+tvarProcCURSOR
+
+[1092   0x8DB4]
+textVarProcCurXY
+
+[1093   0x8DC5]
+tvarProcDTW
+
+[1094   0x8DD1]
+tvarProcETW
+
+[1095   0x8DDD]
+tvarProcISEXTWIN
+
+[1096   0x8DEE]
+tvarProcMTW
+
+[1097   0x8DFA]
+tvarProcRTW
+
+[1098   0x8E06]
+tvarProcSTW
+
+[1099   0x8E12]
+tvarProcTWERASEEOL
+
+[1100   0x8E25]
+tvarProcTWFONT
+
+[1101   0x8E34]
+tvarProcTWGOTO
+
+[1102   0x8E43]
+tvarProcTWHOME
+
+[1103   0x8E52]
+tvarProcTWIN
+
+[1104   0x8E5F]
+tvarProcADOW
+
+[1105   0x8E6C]
+tvarProcAMPM
+
+[1106   0x8E79]
+tvarProcDATE
+
+[1107   0x8E86]
+tvarProcDATETIME
+
+[1108   0x8E97]
+tvarProcDAY
+
+[1109   0x8EA3]
+tvarProcDOW
+
+[1110   0x8EAF]
+tvarProcDOY
+
+[1111   0x8EBB]
+tvarProcFYEAR
+
+[1112   0x8EC9]
+tvarProcHOUR
+
+[1113   0x8ED6]
+tvarProcMHOUR
+
+[1114   0x8EE4]
+tvarProcMIN
+
+[1115   0x8EF0]
+tvarProcMONTH
+
+[1116   0x8EFE]
+tvarProcMONTHNUM
+
+[1117   0x8F0F]
+tvarProcSEC
+
+
+Text variables and helpers  1118–1157
+─────────────────────────────────────
+
+[1118   0x8F1B]
+tvarProcTIME
+
+[1119   0x8F28]
+tvarProcTIMEZONE
+
+[1120   0x8F39]
+tvarProcWDAY
+
+[1121   0x8F46]
+tvarProcWOY
+
+[1122   0x8F52]
+tvarProcWOYM
+
+[1123   0x8F5F]
+tvarProcYEAR
+
+[1124   0x8F6C]
+textVarOptionProcess
+
+[1125   0x8F81]
+tvarProcOPTION
+
+[1126   0x8F90]
+tvarProcDWAYOFF
+
+[1127   0x8FA0]
+tvarProcDWAYON
+
+[1128   0x8FAF]
+tvarProcHKEYOFF
+
+[1129   0x8FBF]
+tvarProcHKEYON
+
+[1130   0x8FCE]
+tvarProcSBAROFF
+
+[1131   0x8FDE]
+tvarProcSBARON
+
+[1132   0x8FED]
+tvarProcSTATBAR
+
+[1133   0x8FFD]
+tvarProcTABOFF
+
+[1134   0x900C]
+tvarProcTABON
+
+[1135   0x901A]
+tvarProcVT102OFF
+
+[1136   0x902B]
+tvarProcVT102ON
+
+[1137   0x903B]
+tvarProcAPP
+
+[1138   0x9047]
+tvarRunApp
+
+[1139   0x9052]
+ifsListCategoryKeywords
+
+[1140   0x906A]
+tvarProcIFS
+
+[1141   0x9076]
+databaseSeekAndRead
+
+[1142   0x908A]
+databaseSeekAndWrite
+
+[1143   0x909F]
+databaseFindIndex
+
+[1144   0x90B1]
+databaseCheckIndexSize
+
+[1145   0x90C8]
+databaseMoveIndex
+
+[1146   0x90DA]
+databaseSortIndex
+
+[1147   0x90EC]
+databaseRebuildHashTable
+
+[1148   0x9105]
+databaseBuildUnsortedIndex
+
+[1149   0x9120]
+databaseRebuildIndex
+
+[1150   0x9135]
+databaseCreate
+
+[1151   0x9144]
+databaseInit
+
+[1152   0x9151]
+databaseGetRecord
+
+[1153   0x9163]
+databaseAddRecord
+
+[1154   0x9175]
+databaseUpdateRecord
+
+[1155   0x918A]
+databaseGetNextRecord
+
+[1156   0x91A0]
+databaseDeleteRecord
+
+[1157   0x91B5]
+databaseSetPos
+
+
+Function names  1158–1197
+─────────────────────────
+
+[1158   0x91C4]
+tvarProcAVP
+
+[1159   0x91D0]
+tvarProcDVP
+
+[1160   0x91DC]
+tvarProcEGW
+
+[1161   0x91E8]
+tvarProcIMGSTYLE
+
+[1162   0x91F9]
+tvarProcMVP
+
+[1163   0x9205]
+tvarProcOFFSCREEN
+
+[1164   0x9217]
+tvarProcPORTH
+
+[1165   0x9225]
+tvarProcPORTW
+
+[1166   0x9233]
+tvarProcPORTX0
+
+[1167   0x9242]
+tvarProcPORTX1
+
+[1168   0x9251]
+tvarProcPORTY0
+
+[1169   0x9260]
+tvarProcPORTY1
+
+[1170   0x926F]
+copyTextWindowEntry
+
+[1171   0x9283]
+textWindowInit
+
+[1172   0x9292]
+textWindowSlotDelete
+
+[1173   0x92A7]
+textWindowSlotProtect
+
+[1174   0x92BD]
+Text Variable Processing Error
+
+[1175   0x92DC]
+Outline Font Error
+
+[1176   0x92EF]
+Can't Continue - You Must Make a Choice!
+
+[1177   0x9318]
+Text Variable Data Entry Error
+
+[1178   0x9337]
+portShow
+
+[1179   0x9340]
+environmentInit
+
+[1180   0x9350]
+buttonStyleInitSystem
+
+[1181   0x9366]
+ripEngineInit
+
+[1182   0x9374]
+ripEngineUnInit
+
+[1183   0x9384]
+ripResourceInit
+
+[1184   0x9394]
+RIP_AudioSupport
+
+[1185   0x93A5]
+RIP_ProcessFile
+
+[1186   0x93B5]
+ripResetBackupScreen
+
+[1187   0x93CA]
+ripUpdateBackupScreen
+
+[1188   0x93E0]
+ripWriteBackupScreen
+
+[1189   0x93F5]
+ripSaveScreenToDisk
+
+[1190   0x9409]
+dialogPopUpList
+
+[1191   0x9419]
+picklistAssignEntry
+
+[1192   0x942D]
+Device_CreateCurrentFillPattern
+
+[1193   0x944D]
+RIP_CreateDefaultPalette
+
+[1194   0x9466]
+RIP_ResetDefaultPalette
+
+[1195   0x947E]
+ansiFontOpenFile
+
+[1196   0x948F]
+ansiLowLevelFontLoad
+
+[1197   0x94A4]
+ScrollRect
+
+
+Function names  1198–1208
+─────────────────────────
+
+[1198   0x94AF]
+PenColor
+
+[1199   0x94B8]
+jpegCteateColorMap
+
+[1200   0x94CB]
+JPEG_Process
+
+[1201   0x94D8]
+jpegInitScanlineData
+
+[1202   0x94ED]
+jpegDestroyBitmap
+
+[1203   0x94FF]
+jpegCreateBitmap
+
+[1204   0x9510]
+jpegShow
+
+[1205   0x9519]
+LoadJPEGBuffer
+
+[1206   0x9528]
+init_source
+
+[1207   0x9534]
+jpeg_buff_src
+
+[1208   0x9542]
+ripShowImage

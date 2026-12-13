@@ -9,9 +9,32 @@ to their values before rendering. The expansion occurs after
 backslash unescaping and before the text is passed to the font
 renderer.
 
-Variable names are case-sensitive and delimited by '$' characters.
-Unrecognized variable names are left unexpanded (passed through
-as literal text including the '$' delimiters).
+This section describes RIPlib's inline expansion. RIPtel also offers
+a host macro language. Its Help topic 138 separates data variables
+from commands with side effects. Topic 144 says the terminal folds
+user-defined names to uppercase. It limits names to 20 characters,
+questions or defaults to 100 and text fields to 255. Those limits
+apply to that interface. See ../riptel-help/RESEARCH.md before
+mapping a macro, driver helper or UI operation to a wire command.
+
+Surround names with '$' characters. RIPlib recognizes ASCII case
+variants of RIPtel built-ins such as $world$, $World$ and $WORLD$.
+Custom keys, $APP0$ through $APP9$, RIPlib's private RL names,
+layout extensions and color aliases retain their exact spelling.
+Expansion preserves the case of values.
+
+In displayed text, an unknown name stays literal, including its
+delimiters. In a mode-zero query, RIPlib normally omits unrecognized
+tokens. An unresolved call with an opening parenthesis and no final
+closing parenthesis stays literal. RIPtel returned $SENV(POP$ and
+$WORLD($ exactly, including the delimiters. Text following a variable
+within the query is response data, even when it looks like a comment.
+RIPlib does not write environment snapshots for $SENV(PUSH)$.
+When unresolved, the following names retain their original spelling
+and delimiters as measured in the client. They are literal replies.
+
+     $TWW$  $TWH$  $TWX0$  $TWX1$  $TWY0$  $TWY1$  $TWHOME$
+     $PORTW$  $PORTH$  $PORTX0$  $PORTX1$  $PORTY0$  $PORTY1$
 
 
 ---------------------------------------------------------------------
@@ -30,7 +53,7 @@ as literal text including the '$' delimiters).
 Processing order:
      1. Backslash unescape (\\, \|, \^, \n)
      2. Scan for $...$ delimiters
-     3. Look up variable name in the built-in table
+     3. Check built-in names, then the application variable table
      4. If found, substitute value string
      5. If not found, leave $...$ intact
      6. Pass result to font renderer
@@ -50,44 +73,76 @@ $TIME$
      Format:   HH:MM
      Example:  "15:30"
      Source:    Host-synchronized time or RTC.
+     RIPtel's local query included seconds (HH:MM:SS). RIPlib
+     keeps the two-field format of its host time interface.
 
 $YEAR$
+     Format:   YY
+     Example:  "26"
+
+$FYEAR$
      Format:   YYYY
      Example:  "2026"
-     Source:    4-digit year. Host-synced or RTC.
+     Source:    Synced years use 2000 + YY. Local dates use the RTC.
+
+$AMPM$    AM before noon and PM from noon onward.
+$ADOW$    First three letters of the English weekday, e.g. Sat.
+$DOY$     Day of year, zero-padded to three digits (001 to 366).
+$WOY$     Week number, 00 to 53. Week 01 starts on the first Sunday.
 
 $WOYM$
      Format:   WW (2-digit, zero-padded)
      Example:  "12"
      Description: ISO week-of-year (Monday start). Computed using
                   the standard ISO 8601 week numbering algorithm.
-     DLL: Uses custom WOYM calculation (ripTextVarEngine).
+     RIPtel Help allows 00 for its Monday-based week. The local
+     RIPtel query returned 49 for 2026-12-12. RIPlib's existing
+     ISO calculation returns 50 for that date.
 
 
 ---------------------------------------------------------------------
-7.3  BUILT-IN VARIABLES — Protocol and Identity
+7.3  BUILT-IN VARIABLES — Protocol, device and identity
 ---------------------------------------------------------------------
 
 $RIPVER$
      Format:   RIPSCRIP<major><minor><sub>
-     v1.54:    "RIPSCRIP015400"
-     v3.0:     "RIPSCRIP030001"
-     v3.1:     "RIPSCRIP031001"
-     v3.2:     "RIPSCRIP032001"   (RIPlib current)
-     Description: Protocol version string. Same format as the
-                  ESC[! auto-detect response (see §1.7).
+     RIPtel:   "RIPSCRIP030001" in the local query
+     RIPlib:   "RIPSCRIP032001"
+     RIPlib's ESC[! auto-detect response adds LF (see §1.7).
 
-$PROT$
+$BASEMATH$
+     Decimal radix of subsequent MegaNum fields. |J10 selects
+     36 (default) and |J1S selects 64. The response stays decimal.
+
+$WORLD$, $WORLDW$, $WORLDH$
+     Logical frame as width:height or the individual dimensions.
+     The default is 640:350. After |J10|fZKQO the values are
+     1280:960, 1280 and 960. Reporting the frame does not change
+     the renderer's scaling.
+
+$RESX$, $RESY$, $COLORS$
+     Device dimensions and color capacity. RIPlib reports its
+     standard 640 by 400 indexed target with 256 color slots.
+     RIPtel's values depend on the actual client area and device.
+     Viewport clipping and |f do not change these replies.
+
+     Example mode-zero query, with <ESC> standing for byte 0x1B
+          !|1<ESC>0000V=$RIPVER$ B=$BASEMATH$ W=$WORLD$^M|
+     RIPlib response on a new session, with <CR> standing for 0x0D
+          V=RIPSCRIP032001 B=36 W=640:350<CR>
+
+$RLPROT$
      Format:   Single digit (ASCII)
      Example:  "0"
-     Description: Resolution mode index. 0=EGA 640×350,
-                  1=VGA 640×480, etc. Reported to the BBS
-                  via $PROT$ query in text commands.
+     Description: RIPlib's private resolution mode index.
 
-$COMPAT$
+$RLCOMPAT$
      Format:   Single digit
      Value:    "1"
-     Description: Basic compatibility level. Always returns "1".
+     Description: RIPlib's private compatibility indicator.
+
+The RL prefix keeps these names and $RLCOPY$ separate from
+RIPtel's $PROT(...)$, $COMPAT$ and $COPY(...)$ actions.
 
 $COLORMODE$
      Format:   Decimal digit
@@ -125,26 +180,34 @@ $RAND$
      Example:  "12345"
      Range:    0-32767
 
-     Algorithm: Knuth linear congruential generator (LCG).
-     Identical to the DLL implementation for BBS compatibility.
+     Algorithm: 32-bit linear congruential generator (LCG).
+     Exact agreement with the original driver is unverified.
 
           state = state * 1103515245 + 12345
           output = (state >> 16) & 0x7FFF
 
      The LCG state is seeded from the local RTC timestamp at
-     session init (rip_init_first). A zero seed is valid — first
-     output will be 12345.
-
-     Each expansion of $RAND$ advances the LCG state, producing
-     a different value on each use within the same session.
+     session init (rip_init_first). Each expansion advances the
+     state. With seed zero the first state is 12345 and the first
+     output is 0. Output values may repeat.
 
 
 ---------------------------------------------------------------------
 7.5  BUILT-IN VARIABLES — Sound Tokens
 ---------------------------------------------------------------------
 
-These variables produce no visible text output. Instead, they
-trigger sound events on the host platform.
+These variables produce no visible text output. An optional
+rip_set_service_handler callback receives RIP_SERVICE_TONE with
+the uppercase name and its length. The entries below describe the
+default TX behavior when the host has installed no handler.
+
+The same callback can receive RIP_SERVICE_PROMPT for an input
+request. Read the supplied byte count. The text is borrowed and may
+lack a NUL terminator. Respond after the parser returns by feeding
+rip_query_response_byte_state and a terminating zero. To dismiss
+without saving or sending a partial answer, call rip_cancel_prompt.
+The callback remains registered across sessions. Passing NULL to
+rip_set_service_handler restores the legacy byte markers.
 
 $BEEP$
      Action:   Send BEL (0x07) via TX queue.
@@ -169,9 +232,8 @@ $MUSIC$
      Expands to: "" (empty string)
 
      On the original DLL, these called a host callback function
-     for sound playback.  In RIPlib, the sound token bytes are
-     pushed through the TX FIFO; the host application is
-     responsible for any actual audio synthesis or playback.
+     for sound playback. The host application supplies synthesis
+     or playback when embedding RIPlib.
 
 
 ---------------------------------------------------------------------
@@ -210,21 +272,74 @@ $MKILL$
      Expands to: "" (empty string)
      v3.1 extension.
 
-$COPY$
+$RLCOPY$
      Action:   Sets write mode to COPY (mode 0).
      Expands to: "" (empty string)
      v3.1 extension.
 
-$COFF$
-     Action:   Cursor off (no-op on embedded — no visible
-               text cursor in graphics mode).
-     Expands to: "" (empty string)
-     v3.1 extension.
+$TWERASEEOL$
+     Erases the remainder of the current row in a standard cell
+     window. The cursor stays put. The host draws other windows.
+     In the measured query path $TWHOME$ came back literally.
+     Use the |H command to home a text window.
+
+$COFF$, $CON$
+     Change the logical text cursor visibility reported by $CURSOR$.
+     RIPlib does not draw a hardware cursor. Both expand to "".
+
+$ATW$
+     Re-enable a hidden window without moving its cursor. A prior
+     $COFF$ remains in effect. A protected slot refuses the change.
+
+$ETW$
+     Clear a visible standard cell window and home the cursor.
+     A hidden window retains its previous position.
+
+$MTW$
+     Maximize a visible standard cell window and home the cursor.
+     The stock RIPtel status-line layout reports 42, 42, 24, 24
+     and 39 rows for fonts 0 to 4. RIPlib caps the last at 25 rows
+     to fit its framebuffer. Hidden and protected slots stay intact.
+
+$CLS$
+     Clear the framebuffer to the graphics background without
+     resetting the viewport, text cursor or drawing state.
+
+$NULL$
+     Expand to an empty string.
+
+$DTW$
+     Deactivate the text window, retaining its definition and
+     position. As with |w0000000000, a protected slot refuses this
+     change. Expands to "".
 
 
 ---------------------------------------------------------------------
 7.7  BUILT-IN VARIABLES — Text Data
 ---------------------------------------------------------------------
+
+The default window is visible even when the host handles text.
+The following mode-zero replies were checked on RIPtel over loopback.
+
+     Name        Initial    |w03050D0911|g0201    After $DTW$
+     ---------   -------    ------------------    -----------
+     $TWFONT$    3          2                     0
+     $CURX$      0          2                     0
+     $CURY$      0          1                     0
+     $ISEXTWIN$  0          0                    -1
+     $TWIN$      YES        YES                   NO
+     $CURSOR$    YES        YES                   NO
+
+Use RIPlib's standard-cell option (tw_use_cells) to interpret |w
+coordinates as character cells. $CURX$ and $CURY$ count cells from
+the text window origin. They track RIPlib's own text cursor. Cursor
+movement performed independently by a host terminal is outside this
+state. $CX$ and $CY$ read the separate graphics cursor.
+
+The visible font number is one plus the wire font ID. A visible
+extended window (|b) returns 1 for $ISEXTWIN$ and uses its own font
+ID. |* restores the initial window. $COFF$ changes $CURSOR$ to NO
+while $TWIN$ stays YES. $CON$ restores visibility.
 
 $TEXTDATA$
      Format:   String (may be empty)
@@ -246,7 +361,7 @@ expanded in subsequent text commands.
 
 $APP0$ through $APP9$
      Format:   String (user-defined)
-     Set via:  !|1DAPP0=my value|
+     Set via:  !|1D00000APP0=my value|
      Access:   $APP0$ in any text command
 
 Indexed access (APP0-APP9) provides 10 named slots. Variables
@@ -254,7 +369,7 @@ defined with other names (via |1D) are also expanded but use
 a linear search of the variable table.
 
      Example:
-          BBS sends:  !|1DAPP0=Welcome|
+          BBS sends:  !|1D00000APP0=Welcome|
           BBS sends:  !|T$APP0$ to the system!|
           Renders:    "Welcome to the system!"
 
@@ -263,13 +378,20 @@ a linear search of the variable table.
 7.9  VARIABLE TABLE SUMMARY
 ---------------------------------------------------------------------
 
+     The RIPtel rows identify names checked in local queries. They
+     do not assign a protocol introduction version.
+
      Variable        Type       Version   Description
      -------------   --------   -------   -------------------------
      $DATE$          date       v1.54     MM/DD/YY
      $TIME$          time       v1.54     HH:MM
      $YEAR$          date       v1.54     YY (2-digit)
      $FYEAR$         date       v1.54     YYYY (4-digit)
+     $ADOW$          date       RIPtel    Abbreviated weekday
+     $DOY$           date       RIPtel    Day of year (001-366)
+     $WOY$           date       RIPtel    Sunday week (00-53)
      $WOYM$          date       v3.0      Week of year (ISO)
+     $AMPM$          time       RIPtel    AM or PM
      $HOUR$          time       v3.2      HH, 12-hour (01-12)
      $MHOUR$         time       v3.2      HH, 24-hour (00-23)
      $MIN$           time       v3.2      MM from host_time or RTC
@@ -289,8 +411,14 @@ a linear search of the variable table.
      Each was silently wrong against a conforming terminal rather
      than an error.  $DOM$ is removed; use $DAY$.
      $RIPVER$        protocol   v1.54     Version string
-     $PROT$          protocol   v3.1      Resolution mode
-     $COMPAT$        protocol   v3.1      Compatibility level
+     $BASEMATH$      protocol   RIPtel    Current radix
+     $WORLD$         protocol   RIPtel    Logical width:height
+     $WORLDW$        protocol   RIPtel    Logical width
+     $WORLDH$        protocol   RIPtel    Logical height
+     $RESX$ / $RESY$ device     RIPtel    Device dimensions
+     $COLORS$        device     RIPtel    Device color capacity
+     $RLPROT$        protocol   RIPlib    Resolution mode
+     $RLCOMPAT$      protocol   RIPlib    Compatibility level
      $COLORMODE$     protocol   v2.0      Palette/RGB mode
      $COORDSIZE$     protocol   v2.0      Coordinate byte size
      $ISPALETTE$     protocol   v2.0      Palette availability
@@ -313,8 +441,19 @@ a linear search of the variable table.
      $RESET$         session    v3.0      State reset
      $ABORT$         session    v3.1      FSM reset
      $MKILL$         session    v3.1      Clear mouse regions
-     $COPY$          session    v3.1      Set COPY write mode
-     $COFF$          session    v3.1      Cursor off (no-op)
+     $RLCOPY$        session    RIPlib    Set COPY write mode
+     $COFF$ / $CON$  session    RIPtel    Disable or enable cursor
+     $ATW$           session    RIPtel    Reactivate text window
+     $ETW$           session    RIPtel    Erase visible cell window
+     $MTW$           session    RIPtel    Maximize visible cell window
+     $CLS$           session    RIPtel    Clear without resetting
+     $NULL$          text       RIPtel    Empty string
+     $DTW$           session    RIPtel    Deactivate text window
+     $TWIN$          text       RIPtel    Window visible (YES/NO)
+     $CURSOR$        text       RIPtel    Cursor visible (YES/NO)
+     $TWFONT$        text       RIPtel    One-based font or 0
+     $ISEXTWIN$      text       RIPtel    Window type or -1
+     $CURX$ / $CURY$ text       RIPtel    Zero-based column and row
      $TEXTDATA$      text       v3.0      Text buffer (empty)
      $APP0-9$        user       v2.0      Application variables
 

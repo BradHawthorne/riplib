@@ -19,6 +19,11 @@ uint16_t palette_read_rgb565(uint8_t index) {
 }
 
 void riplib_host_tx(const char *buf, int len) {
-    /* Send to stdout for demo purposes */
+#ifdef RIPLIB_PPM_ONLY
+    /* A probe or query response must never prefix binary image data. */
+    (void)buf;
+    (void)len;
+#else
     fwrite(buf, 1, len, stdout);
+#endif
 }

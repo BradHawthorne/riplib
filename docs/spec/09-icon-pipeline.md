@@ -284,31 +284,24 @@ the interface between "icon not found" and "request download."
 9.9  ICON DISPLAY (RIP_LOAD_ICON FLOW)
 ---------------------------------------------------------------------
 
-Complete flow when |1I (RIP_LOAD_ICON) is processed:
+For the five single-digit fields after x and y, see §3.11. RIPlib
+rejects invalid stretch values and unsafe names before lookup.
 
-     1. Parse command: x, y, mode, clipboard, filename
-     2. Strip extension from filename
-     3. Call rip_icon_lookup(name, len, &icon)
-     4. If found:
-          a. If clipboard flag: copy icon to clipboard buffer
-          b. Blit icon pixels to framebuffer at (x, y)
-             using draw_restore_region()
-          c. Done
-     5. If not found:
-          a. Call rip_icon_request_file(name, len)
-          b. Queue the file for BBS transfer
-          c. Icon not displayed (blank area)
-          d. When file arrives (via Zmodem or FILE_UPLOAD),
-             it is decoded and cached via rip_icon_cache_bmp()
-             or rip_icon_cache_pixels()
-          e. BBS may re-send the LOAD_ICON command after transfer
+     1. Normalize the icon name and search in the order in §9.2.
+     2. On a hit, draw using the requested image write mode. With
+        stretch enabled, apply the device-to-logical resolution ratio.
+     3. If requested, capture the displayed result with the expanded
+        clipboard bounds described in §12 D-40.
+     4. On a miss, request the file and draw a 32×32 outline. The
+        host handles transfer and cache population. A later load
+        can display the new asset.
 
 
 ---------------------------------------------------------------------
 9.10  PSRAM ARENA MANAGEMENT
 ---------------------------------------------------------------------
 
-Icon pixel data and font data are allocated from a per-protocol
+Runtime icon pixels and clipboard buffers use a per-session
 PSRAM arena. The arena is a simple bump allocator:
 
      typedef struct {
@@ -324,15 +317,11 @@ PSRAM arena. The arena is a simple bump allocator:
      void psram_arena_reset(arena)
           Reset used to 0 (frees all allocations).
 
-Arena lifecycle:
-     - Allocated once at boot (rip_init_first)
-     - Reset on protocol switch (rip_session_reset)
-     - All cached icons and fonts become invalid after reset
-     - Flash-embedded icons remain valid (not arena-allocated)
-
-On desktop platforms (RIPlib standalone), the arena can be
-backed by malloc() — see riplib_platform.h for the stub
-implementation.
+The supplied platform layer uses malloc() for the arena. rip_init_first
+reserves it, rip_session_reset rewinds it on disconnect and invalidates
+runtime cache entries, and psram_arena_destroy frees it at teardown.
+A temporary protocol switch preserves the cache. Embedded icons and
+caller-owned font banks live outside this arena.
 
 
 =====================================================================

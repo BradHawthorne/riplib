@@ -1,0 +1,143 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>RIPtel 3.1 · Offline help library</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;color:#172e3a;background:#faf9f4;font:17px/1.62 'Segoe UI',Arial,sans-serif}
+a{color:#05685e;text-underline-offset:3px}
+a:hover{color:#a0451a}
+header{background:#103842;border-bottom:4px solid #eaa756;color:white;padding:16px 4vw;display:flex;align-items:center;gap:17px}
+header b{letter-spacing:-1px;font:italic bold 31px Georgia,serif}
+header span{font-size:14px;color:#cae6e1}
+header a{margin-left:auto;color:#fff;font-size:14px}
+header a:hover{color:#ffda9e}
+mark{background:#ffdda3;color:inherit}
+main{max-width:1370px;display:grid;grid-template-columns:minmax(280px,330px) minmax(0,1fr);margin:auto}
+aside{position:sticky;top:0;height:100vh;padding:28px 18px;background:#f1efe7;display:flex;flex-direction:column;border-right:1px solid #dddbd3}
+label,.eyebrow,summary{font:bold 12px/1.5 Consolas,monospace;text-transform:uppercase;letter-spacing:1.3px;color:#387168}
+select,input,button{font:inherit;color:inherit;background:white;border:1px solid #9cacac;border-radius:5px;padding:10px;min-width:0}
+input,select{width:100%;margin:5px 0;font-size:15px}
+button{background:#174a51;color:#fff;cursor:pointer;font-size:14px;padding:8px 14px}
+button:hover{background:#086d63}
+nav{overflow:auto;flex:1;border-top:1px solid #ced5d2;margin-top:10px}
+nav a{display:block;padding:7px 8px;font-size:14px;line-height:1.4;text-decoration:none;color:#243f4b;border-bottom:1px solid #dedfd8}
+nav a:hover,nav .selected{background:#d9ebe4;color:#10493e}
+.line{display:flex;align-items:center;justify-content:space-between;margin-top:5px;font-size:13px}
+section{padding:42px clamp(20px,5vw,76px);max-width:940px}
+h1,h2{font:normal 36px/1.14 Georgia,serif;letter-spacing:-.65px;margin:10px 0 20px}
+h1{font-size:clamp(33px,4vw,52px)}
+h2 a{color:inherit;text-decoration:none}
+h3{font-size:18px;color:#1d5555;margin:1.5em 0 .4em}
+p{margin:0 0 .95em}
+article{padding:32px 0;border-top:1px solid #acc1bc;overflow-wrap:anywhere;scroll-margin-top:5px}
+article:target h2{color:#075c54}
+table{border-collapse:collapse;width:100%;font-size:16px;text-align:left;margin:12px 0 19px}
+tr{border-bottom:1px solid #cddbd9}
+td,th{vertical-align:top;padding:8px 12px}
+.pairs th{width:38%;font-weight:600;background:transparent}
+.sort{table-layout:fixed}
+pre{font:15px/1.55 Consolas,monospace;background:#f2f0e8;border-left:3px solid #628e84;padding:11px 16px;white-space:pre-wrap;overflow-wrap:anywhere}
+:focus-visible{outline:3px solid #b3581f;outline-offset:2px}
+nav a[aria-current]{border-left:3px solid #05685e}
+.skip{position:absolute;left:-9999px}
+.skip:focus{z-index:1;background:white;top:10px;left:20px;padding:12px}
+.resources td:first-child{width:105px;font:15px/1.5 Consolas,monospace}
+.value{white-space:pre-wrap;font:15px/1.5 Consolas,monospace}
+th{background:#deebe6}
+tr:target{background:#ffe5b5}
+small{display:block;color:#566864;font-size:12px}
+.quick{display:flex;flex-wrap:wrap;gap:7px;margin:20px 0}
+.quick a{display:inline-block;border:1px solid #a9c0b7;padding:5px 11px;border-radius:5px;text-decoration:none;font-size:14px;font-weight:600}
+details{font-size:14px;color:#405957;margin-bottom:28px}
+summary{cursor:pointer;margin-bottom:5px}
+#none{font-size:21px}
+#toplink{position:fixed;bottom:12px;right:14px;background:#103842;padding:6px 12px;border-radius:4px;color:white;font-size:14px;text-decoration:none}
+[hidden]{display:none!important}
+@media(max-width:760px){main{display:block}
+aside{height:auto;position:relative;padding:16px}
+nav{flex:none;max-height:160px}
+section{padding-top:24px}
+header span{display:none}
+.sort{font-size:13px}
+.sort td{padding:5px 3px}
+pre{font-size:14px}
+section{padding-bottom:68px}
+td,th{padding:6px}
+h2{font-size:28px}
+.resources td:first-child{width:82px}
+.value{font-size:14px}}
+@media print{header,aside,#toplink,.quick,details{display:none}
+main,section{display:block;margin:0;padding:0;max-width:none}
+body{font:11pt/1.45 Georgia,serif;color:black;background:white}
+h2,h3{break-after:avoid}
+tr{break-inside:avoid}
+a{color:inherit;text-decoration:none}
+table td{font-size:10pt}}
+</style></head>
+<body id="top"><a class="skip" href="#reading">Skip to reading pane</a><header><b>RIPtel</b><span>3.1 &nbsp; / &nbsp; TeleGrafix Communications &nbsp; / &nbsp; 1997</span><a href="#top">Offline help library</a></header>
+<main><aside>
+<label for="query">Search all text</label>
+<input id="query" type="search" autocomplete="off" placeholder="Try hotkey, font, ^M or 80x25">
+<select id="source" aria-label="Choose a help file">
+<option value="">All three help files</option><option value="0">RIPTEL.HLP · User’s guide</option>
+<option value="1">RIPSCRIP.HLP · Driver strings</option><option value="2">MESSAGES.HLP · Messages</option></select>
+<div class="line"><span role="status" id="results">Contents</span><button id="reset">Clear</button></div>
+<nav aria-label="Topics and resource groups"><!--NAV--></nav>
+<noscript>Search needs JavaScript. Use your browser’s Find command to search the full text.</noscript></aside>
+<section id="reading" tabindex="-1" aria-label="Reading pane">
+<div id="intro"><div class="eyebrow">Software archaeology &nbsp; / &nbsp; RIPtel 3.1</div>
+<h1>RIPtel reference library</h1>
+<p>Search 155 guide topics, 1,091 driver strings and 178 terminal messages. Choose a help file to narrow the results. Press Enter in the search box to jump to the first match.</p>
+<div class="quick"><a href="#topic-27">Keyboard guide</a><a href="#topic-4">Text grids</a><a href="#topic-28">Mouse fields</a><a href="#topic-130">Control characters</a><a href="#topic-152">Tab navigation</a><a href="#topic-137">Text variables</a><a href="#topic-136">Popup lists</a><a href="#group-1-0">Driver index</a><a href="#group-2-0">Messages</a></div>
+<details><summary>About this edition</summary>
+Copyright © 1996–97 TeleGrafix Communications, Inc. All rights reserved. <a href="#topic-59">Original licensing section</a>. This edition reproduces the installed files in their original order. They match the PC Micro 3.1.01 installer from June 2016. The layout, search and topic navigation are new. A detached text fragment in the first topic appears in a source note. Treat the historical contacts and payment instructions as archival material. No original help macros run here. The RIPlib archive includes a separate ERRATA.md with research notes. The driver and message tables show zero-based index numbers and hexadecimal file offsets. A range shares a single string. The symbol ␁ represents byte 01. Terminal message placeholders are left intact.</details></div>
+<p hidden id="none">No matching entries. Try a shorter search or choose all three files.</p>
+<!--PAGES-->
+</section></main><a id="toplink" href="#query">↑ Search</a>
+<script>
+const $=s=>document.querySelector(s), all=s=>Array.from(document.querySelectorAll(s));
+const q=$('#query'),source=$('#source'),pages=all('article'),nav=all('nav a');
+const entries=pages.map((p,i)=>({p,link:nav[i],text:p.innerText.toLowerCase()+' '+Array.from(p.querySelectorAll('details')).map(d=>d.textContent.toLowerCase()).join(' '),rows:Array.from(p.querySelectorAll('.resources tbody tr')).map(r=>[r,r.innerText.toLowerCase()])}));
+function show(){
+ const needle=q.value.toLowerCase().trim();let t=0,r=0;
+ for(const {p,link,text,rows} of entries){
+  const valid=source.value===''||p.dataset.book===source.value;
+  let visible=valid&&text.includes(needle);
+  if(rows.length){let n=0;for(const [row,content] of rows){row.hidden=!!needle&&!content.includes(needle);if(!row.hidden)n++}
+   visible=valid&&n>0;if(valid)r+=n;
+  }else if(visible)t++;
+  link.hidden=p.hidden=!visible;
+ }
+ $('#none').hidden=!!(t+r);$('#results').textContent=t+' topics · '+r+' strings';
+ $('#intro').hidden=!!(needle||source.value);
+}
+function clearSearch(){q.value='';source.value='';show()}
+function select(){const target=document.getElementById(location.hash.slice(1));if(!target)return;
+ if(target.closest('[hidden]')){clearSearch();target.scrollIntoView()}
+ const page=target.closest('article');
+ nav.forEach((l,i)=>{
+  const active=pages[i]===page;
+  l.classList.toggle('selected',active);
+  if(active){
+    l.setAttribute('aria-current','location');
+    const list=l.parentElement;
+    if(l.offsetTop<list.scrollTop+list.offsetTop || l.offsetTop+l.offsetHeight>list.scrollTop+list.offsetTop+list.clientHeight)
+     list.scrollTop=l.offsetTop-list.offsetTop-list.clientHeight/3;
+  }else l.removeAttribute('aria-current');
+ })
+}
+q.addEventListener('input',()=>{show();window.scrollTo(0,0)});
+q.addEventListener('keydown',e=>{if(e.key==='Enter'){const link=nav.find(a=>!a.hidden);if(link){
+  const article=document.getElementById(link.hash.slice(1));
+  const match=article.querySelector('.resources tr[id]:not([hidden])')||article;
+  location.hash=match.id;
+  match.scrollIntoView();
+  match.querySelector('a').focus({preventScroll:true});
+ }}});
+source.addEventListener('change',()=>{show();window.scrollTo(0,0)});
+$('#toplink').onclick=e=>{e.preventDefault();window.scrollTo(0,0);q.focus()};
+$('#reset').onclick=()=>{clearSearch();location.hash='top';q.focus()};
+window.addEventListener('hashchange',select);show();select();
+</script></body></html>

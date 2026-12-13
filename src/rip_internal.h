@@ -24,6 +24,21 @@
 
 #include <stddef.h>
 #include "ripscrip.h"
+#include "drawing.h"
+#include "rip_surface.h"
+
+/* draw_set_clip sorts endpoints. Preserve a genuinely empty viewport
+ * across port selection, style changes and drawing-state restoration. */
+static inline void rip_apply_viewport(const rip_state_t *s) {
+    const rip_port_t *p = &s->ports[s->active_port];
+    rip_select_surface(p->pixels, p->pixel_width, p->pixel_height);
+    if (s->vp_x1 < s->vp_x0 || s->vp_y1 < s->vp_y0) {
+        const draw_clip_state_t empty = {0, 0, -1, -1};
+        draw_restore_clip(&empty);
+    } else {
+        draw_set_clip(s->vp_x0, s->vp_y0, s->vp_x1, s->vp_y1);
+    }
+}
 
 /* Bounded strlen — like POSIX strnlen but defined here so the library
  * doesn't depend on _POSIX_C_SOURCE or platform-specific availability.
@@ -76,3 +91,9 @@ static inline bool rip_dirpath_is_safe(const char *path, int len) {
  * $RESET$ text variable.  Non-static so the variable module can reach
  * it without pulling the whole FSM along. */
 void rip_reset_windows_state(rip_state_t *s, comp_context_t *c);
+void rip_sound_event(rip_state_t *s, rip_service_kind_t kind, const char *name, int len);
+void rip_tw_activate(rip_state_t *s);
+void rip_tw_maximize(rip_state_t *s);
+void rip_tw_erase_window(rip_state_t *s);
+void rip_clear_graphics(rip_state_t *s);
+void rip_tw_erase_eol(rip_state_t *s);

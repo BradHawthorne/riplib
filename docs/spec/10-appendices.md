@@ -27,8 +27,8 @@ LEVEL 0 — Core Drawing (no prefix):
      W    WRITE_MODE             2     !|W<mode>|
      S    FILL_STYLE             4     !|S<pat><color>|
      s    FILL_PATTERN           18    !|s<p0>..<p7><color>|
-     =    LINE_STYLE             8     !|=<style><upat><thick>|
-     Y    FONT_STYLE             6+    !|Y<font><dir><size>[<flags>]|
+     =    LINE_STYLE             8     !|=<off_draw><style><upat><thick>|
+     Y    FONT_STYLE             8     !|Y<font><dir><size><flags>|
      m    MOVE                   4     !|m<x><y>|
      g    GOTOXY                 4     !|g<col><row>|
      H    HOME                   0     !|H|
@@ -37,7 +37,7 @@ LEVEL 0 — Core Drawing (no prefix):
      E    ERASE_VIEW             0     !|E|
      >    ERASE_EOL              0     !|>|
      v    VIEWPORT               8     !|v<x0><y0><x1><y1>|
-     w    TEXT_WINDOW             10    !|w<x0><y0><x1><y1><wr><fs>|
+     w    TEXT_WINDOW            10    !|w<x0><y0><x1><y1><flags><fs>|
      Q    SET_PALETTE             32    !|Q<c0>..<c15>|
      a    ONE_PALETTE             4     !|a<idx><color>|
      L    LINE                   8     !|L<x0><y0><x1><y1>|
@@ -86,7 +86,7 @@ LEVEL 0 — Extended Commands (v2.0+):
      j    POINT                  4     !|j<x><y>|
      r    TEXT_METRIC            6     !|r<mode><domain><res>|
      y    EXT_FONT_STYLE         26    !|y<26 chars>|          (BASE 64)
-     h    HEADER                 8     !|h<type><id><flags>|   (BASE 64)
+     h    HEADER                 8     !|h<revision><flags><count>|  (BASE 64, fixed prefix)
      q    FONT_ATTRIB            2     !|q<attrib>|
      n    SET_COORD_SIZE         4     !|n<byte_size><res>|
      M    SET_COLOR_MODE         2     !|M<mode><depth>|
@@ -106,49 +106,67 @@ LEVEL 0 — Extended Commands (v2.0+):
       are conjugate-radius endpoints, S/E are ray points. These are
       not rectangles or polygon vertices. Stamp slots moved to |3..)
 
+     |Y requires the last pair even for 1.54 streams, which send 00.
+     RIPtel 3.x uses the pair for alignment (§2.7). Standard |w uses
+     inclusive cell coordinates. Set tw_use_cells for this behavior in
+     RIPlib. The default retains legacy pixel coordinates (§2.34).
+
 LEVEL 1 — Interactive (prefix '1'):
 
      Cmd  Name                   Args  Format
      ---  --------------------   ----  ---------------------------
      K    KILL_MOUSE             0     !|1K|
-     M    MOUSE_REGION           var   !|1M<x0><y0>..<text>|
-     B    BUTTON_STYLE           30    !|1B<wid><hgt>..<res>|
-     U    BUTTON                 var   !|1U<x0><y0>..<text>|
+     M    MOUSE_REGION           var   !|1M<num><x0><y0><x1><y1><clk><clr><hotkey><res><text>|
+     B    BUTTON_STYLE           36    !|1B<wid><hgt>..<res><res>|
+     U    BUTTON                 var   !|1U<x0><y0><x1><y1><hotkey><flags><res><text>|
      C    GET_IMAGE              9     !|1C<x0><y0><x1><y1><r>|
-     P    PUT_IMAGE              6     !|1P<x><y><mode>|
-     T    BEGIN_TEXT             10    !|1T<x0><y0><x1><y1><r>|
+     P    PUT_IMAGE              7     !|1P<x><y><mode><res>|
+     T    BEGIN_TEXT             10    !|1T<x0><y0><x1><y1><column><article>|
      t    REGION_TEXT            var   !|1t<justify><text>|
      E    END_TEXT               0     !|1E|
      G    SCROLL                 12    !|1G<x0><y0><x1><y1><md><ex><dy>|  (was COPY_REGION)
-     I    LOAD_ICON              var   !|1I<x><y>..<filename>|
-     W    WRITE_ICON             var   !|1W...|
-     A    PLAY_AUDIO             var   !|1A<filename>|
-     Z    PLAY_MIDI              var   !|1Z<filename>|
-     i    IMAGE_STYLE            6     !|1i<x0><y0><x1><y1><fl>|  (was 1S)
+     I    LOAD_ICON              var   !|1I<x><y><res><mode><clip><stretch><res><filename>|
+     W    WRITE_ICON             var   !|1W<res><filename>|
+     A    SELECT_ARTICLE         6     !|1A<article><res>|
+     w    PLAY_AUDIO             var   !|1w<mode><res><filename>|
+     Z    PLAY_MIDI              var   !|1Z<mode><res><filename>|
+     i    IMAGE_STYLE            24    !|1i<x0><y0><x1><y1><flags><res>|  (flags:4 res:12)
+     c    SET_MOUSE_CURSOR       6     !|1c<cursor><res>|
      g    COPY_BLIT              14    !|1g<sx0><sy0><sx1><sy1><dx><dy><md><r>|
-     N    SET_ICON_DIR           var   !|1N<path>|
+     N    SET_ICON_DIR           var   !|1N<res><path>|
      F    FILE_QUERY             var   !|1F<mode><res><filename>|
-     D    DEFINE_VARIABLE        var   !|1D<name>=<value>|
+     D    DEFINE_VARIABLE        var   !|1D<flags><res><name>=<value>|
      O    FONT_LOAD              var   !|1O<filename>|
-     Q    QUERY_EXT              var   !|1Q<flags><res><varname>|
+     ESC  QUERY                  var   !|1<ESC><mode><target><res><text>|
+     Q    QUERY_EXT              var   !|1Q<flags><res><varname>|  (local)
+     e    BEGIN_EXTENDED_TEXT    var   !|1e<rect><column><article><flags><highlight><res><words>|
      V    SET_VIEWPORT_EXT       9     !|1V<x0><y0><x1><y1><scale>|
      X    CLIPBOARD_OP           var   !|1X<op>[<params>]|
-     R    READ_SCENE             var   !|1R<filename>|
+     R    READ_SCENE             var   !|1R<res><res><filename>|
 
-     (1R is PRESENT in the driver as RIP_ReadScene and is NOT a
-      RIPlib extension.  Only 1V and 1X are RIPlib-original — see
-      11-dll-deviations.md §DEV.4, corrected 2026-08-12. 1V sets the viewport
-      and stores a scale field; 1X is a compound clipboard op
-      [0=clear 1=flipH 2=flipV 3=rot180 4=invert 5=capture 6=paste];
-      1R queues a scene-file request to the host.)
+     |1M has a 17-character prefix at the default coordinate width.
+     Send 00 for num, one digit each for clk and clr, then five zeros
+     for RIPscrip 1.54. RIPtel 3.x and RIPlib read the first two of
+     those five digits as an optional hotkey (0–255). Supply nonempty
+     host text. Plain clicks send the decoded text without adding CR.
+     Use ^M for an explicit CR. See §3.2 for fields and §3.4 for buttons.
+
+     RIPlib also supports |1N, |1O, |1Q, |1V, |1X and |1Z locally.
+     They have no entry in this DLL. |1R is a driver scene request.
 
 LEVEL 2 — Drawing Ports (prefix '2'):
 
      Cmd  Name                   Args  Format
      ---  --------------------   ----  ---------------------------
      P    DEFINE_PORT            var   !|2P<port><x0><y0>..[<fl>]|
-     p    DELETE_PORT            1     !|2p<port>|
-     s    SWITCH_PORT            var   !|2s<port>[<flags>]|
+     p    DELETE_PORT            4     !|2p<port><dest><res:2>|
+     A    SWITCH_PALETTE         3     !|2A<slot><flags>|
+     B    SWITCH_BUTTON_STYLE    3     !|2B<slot><flags>|
+     E    SWITCH_ENVIRONMENT     3     !|2E<slot><flags>|
+     s    SWITCH_PORT            3     !|2s<port><flags>|
+     T    SWITCH_TEXT_WINDOW     3     !|2T<slot><flags>|
+     W    PORT_WRITE             13    !|2W<slot><rect><mode><res>|
+     Y    SWITCH_STYLE           3     !|2Y<slot><flags>|
      C    PORT_COPY              var   !|2C<src><sx0>..<wm>|
      F    PORT_FLAGS             var   !|2F<port>[<a>][<cm>][<z>]|
      0    SET_VGA_PALETTE        8     !|20<idx><r><g><b>|
@@ -161,6 +179,16 @@ LEVEL 2 — Drawing Ports (prefix '2'):
      R    REFRESH                var   !|2R<res:4><command>|
      ESC  SWITCH_DIRECTORY       var   !|2<ESC><res:4><directory>|
      c    CHORD                  var   !|2c...|
+
+LEVELS 3 AND 9 — Driver entries, default widths
+
+     3D   DELAY                  4     !|3D<delay>|
+     3e   Slot 123               2     !|3e<value>|
+     9ESC ENTER_BLOCK_MODE       var   !|9<ESC><prefix:8><filename>|
+     9D   HOST_COMMAND           var   !|9D<res:4><text>|
+     9G   GOTO_URL               var   !|9G<res:8><url>|
+     9R   REGISTER_VARIABLE      var   !|9R<prefix:14><name>|
+     9U   BEGIN_ENCODED_STREAM   6     !|9U<type:2><size:4>|
 
 
 ---------------------------------------------------------------------
@@ -268,7 +296,7 @@ RIPscrip sessions have three lifecycle states:
           Allocates PSRAM arena.
           Parses all 10 BGI stroke fonts from flash.
           Sets EGA default palette at indices 240-255.
-          Initializes port 0 (full-screen, protected).
+          Initializes port 0 (full-screen, permanent and unprotected).
           Seeds $RAND$ LCG from RTC timestamp.
 
      rip_activate() — Protocol switch-in
@@ -371,12 +399,13 @@ v3.0:  DLL-based implementation (RIPSCRIP.DLL, 592KB PE32).
        menu/dialog/scrollbar widgets, host refresh, chord drawing.
        Never formally published as a specification.
 
-v3.1:  RIPlib extensions. AND+NOT write modes, CCW text,
-       corrected vertical direction, font attribute rendering,
-       13 native fill patterns, FPU curves/trig, scanline pie fill,
-       patterned flood fill, palette index correction (240-255),
-       port alpha/compositing/zorder. Backward-compatible with
-       all prior versions.
+v3.1:  RIPlib extensions and renderer changes. Directions 2 and 3
+       advance downward with counterclockwise and clockwise stroke
+       glyphs respectively. Direction 1 retains the 1.54 bottom-to-top
+       convention. RIPtel rejects directions 2 and 3. See §A2G.2.
+       Renderer changes include font attributes, fill patterns, FPU
+       curves/trig, scanline pie fill, patterned flood fill, palette
+       index correction (240-255) and port alpha/compositing/zorder.
 
 
 =====================================================================

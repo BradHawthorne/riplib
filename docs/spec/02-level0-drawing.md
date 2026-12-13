@@ -119,13 +119,12 @@ Sets the pixel compositing mode for all drawing operations.
      3=XOR and described AND and NOT as v3.1 extensions.  Both
      claims were wrong.
 
-     The ordering is established by disassembly of RIPSCRIP.DLL
-     3.0.7: the '|W' handler (RVA 0x02102C) stores the wire byte
-     unmodified, and the apply path passes it to a five-way
-     translation (RVA 0x00E6B3) that calls GDI SetROP2 with the
-     raster ops shown above.  The wire value IS the index, so there
-     is no internal-vs-wire distinction of the kind the previous
-     note asserted.  See docs/spec/12-dll-provenance.md §12.10.
+     RIPtel's RIPSCRIP.DLL (reported version 3.00.04) checks the
+     full two-digit mode at RVA 0x2104A in the |W handler (0x2102C).
+     Values above 4 leave the previous mode unchanged in both the
+     driver and RIPlib. Valid values index the five-way translation
+     at 0xE6B3 that calls GDI SetROP2 with the raster ops above.
+     See §12.10 and §12 D-48.
 
      AND and NOT are not RIPlib extensions.  Both have been
      documented modes since v2.00 Alpha 1, and the translation
@@ -208,22 +207,26 @@ The fill style is automatically set to USER_FILL (12).
 
      Parameter   Width   Range    Description
      ---------   -----   ------   -----------
-     off_draw    1       0-1      Reserved leading digit
+     off_draw    1       0-3      Selector, mask 2 scales driver width
      style       1       0-4      Predefined line style
      user_pat    4       0-65535  16-bit user dash pattern
-     thickness   2       1-10     Line thickness in pixels
+     thickness   2       0-1295   Encoded line width, see scaling below
 
-     Note: dispatch slot 14 types this as FOUR fields - mega1, mega1,
-     mega4, mega2 - not the three that the 1.54 spec's "style:2"
-     implies.  The total is eight characters either way, so the wire
-     bytes are identical and only the split differs; the four-field
-     reading is the one the driver and RIPlib both use.  RIPlib also
-     accepts short forms, reading progressively: of 116 '|=' commands
-     in the corpus 107 send eight characters, two send seven and seven
-     send four.
+     Slot 14 records four fields (mega1, mega1, mega4, mega2). The
+     driver and RIPlib reject off_draw above 3, style above 4, and
+     a zero user pattern for style 4 before changing line state
+     (RVAs 0x1CD3F–0x1CD92). See §12 D-48.
 
-     Note: thickness is Y-scaled (EGA 350→400) when used via
-     RIPscrip protocol. The DLL applies ripScaleCoordY(thick).
+     The driver scales width only when (off_draw & 2) is set
+     (0x1CE0F), with a minimum width of one. RIPlib always scales
+     a supplied thickness in Y for its 640×400 target and clamps
+     the result to 1–255.
+
+     Send all eight characters. RIPlib also accepts the short forms
+     found in shipped content. Of 116 records, 107 have eight
+     characters, two have seven and seven have four. RIPlib reads
+     off_draw and style at four characters, the complete pattern at
+     six and thickness at eight.
 
 Predefined line styles:
 
@@ -244,16 +247,16 @@ Predefined line styles:
 
      Function:     Set Font Style
      Command:      |Y
-     Arguments:    font:2 dir:2 size:2 [flags:2]
-     Format:       !|Y<font><dir><size>[<flags>]|
-     Example:      !|Y010001|       Triplex, horiz, size 1
+     Arguments:    font:2 dir:2 size:2 flags:2
+     Format:       !|Y<font><dir><size><flags>|
+     Example:      !|Y00000100|     Default, horizontal, size 1, left/top
 
      Parameter   Width   Range   Description
      ---------   -----   -----   -----------
      font        2       0-10    Font ID (see table below)
-     dir         2       0-2     Text direction
+     dir         2       0-3     Text direction (2 and 3 are extensions)
      size        2       1-10    Character scale factor
-     flags       2       0-63    Justification (optional, v3.0+)
+     flags       2       MegaNum RIPtel justification flags (00 in 1.54)
 
 Font IDs:
 
@@ -276,28 +279,37 @@ Text directions:
      ID   Name    Rendering                              Version
      --   ----    ---------                              -------
      0    HORIZ   Left to right (standard)               v1.54
-     1    CW      Top to bottom, clockwise rotation      v3.1 *
-     2    CCW     Top to bottom, counter-clockwise        v3.1
-
-     * v3.1 CORRECTION: The original v1.54 spec defines direction 1
-       as "bottom to top" which renders English text backwards on
-       screen. v3.1 corrects this to top-to-bottom (readable).
-       No known BBS uses direction 1. See §A2G.7.
+     1    VERT    Bottom to top                           v1.54
+     2    CCW     Top to bottom, counter-clockwise       RIPlib
+     3    CW      Top to bottom, clockwise               RIPlib
 
 Justification flags (bits in flags parameter, v3.0+):
 
      Bit   Value   Horizontal
      ---   -----   ----------
-     1     0x02    Center
-     2     0x04    Right
-     (default)     Left
+     0     0x01    Left
+     1     0x02    Right
+     2     0x04    Center
+     (default)     Left (right for font 0 in direction 1)
 
      Bit   Value   Vertical
      ---   -----   --------
-     4     0x10    Center
-     5     0x20    Top
-     6     0x40    Baseline
-     (default)     Bottom
+     3     0x08    Top
+     4     0x10    Bottom
+     5     0x20    Baseline
+     6     0x40    Center
+     (default)     Top
+
+RIPtel rejects the entire style change if either axis has multiple
+alignment bits set. For horizontal font 0, flags 00 and 09 both
+select left/top. The MegaNum 0W (32) selects baseline alignment.
+
+Driver evidence (RIPSCRIP.DLL, MD5 bade8b1f4e467ac7ad4edb2639738d4c):
+slot 74 at RVA 0x1C87E validates the flags and supplies defaults.
+0x39808 translates them to BGI alignment, and 0x21A0 passes the
+font-0 alignment to the placement code at 0x415B5. This comparison
+covers the anchor. The DLL uses DEFAULT EX font metrics. RIPlib
+renders its own 8x16 bitmap with 14 rows above the baseline.
 
      Attributes: Sets font state for subsequent text commands.
 
@@ -553,13 +565,14 @@ Draws a cubic Bezier curve through four control points.
      x1,y1       2,2     coords    Control point 1
      x2,y2       2,2     coords    Control point 2
      x3,y3       2,2     coords    End point (on curve)
-     steps       2       4-64      Subdivision steps (ignored*)
+     steps       2       0-1295    Encoded subdivision count
 
-     * v3.1: The steps parameter is accepted for compatibility but
-       ignored. RIPlib uses FPU parametric evaluation with adaptive
-       step count based on control polygon length (4-64 steps auto).
-       This produces smoother curves than fixed-step integer
-       subdivision used by the original DLL.
+     RIPlib accepts the two-digit field and computes its own count
+     from the control polygon length. The 4–64 range belongs to
+     this adaptive renderer. Seven of the 22 |Z records in the 35
+     sample scenes end in 2S (100 decimal). Four are in SEABYME1.RIP
+     and three in SEANITE.RIP. This rules out 64 as a wire ceiling.
+     The range above describes what two digits encode.
 
      All Y coordinates are EGA-scaled (scale_y).
 
@@ -727,8 +740,13 @@ Coordinates are in character cells, not pixels.
 
      Parameter   Width   Range     Description
      ---------   -----   -------   -----------
-     col         2       0-79      Column (0-based)
-     row         2       0-24      Row (0-based)
+     col         2       0..cols-1 Column relative to the text window
+     row         2       0..rows-1 Row relative to the text window
+
+In standard cell mode each axis clamps to the last complete cell.
+With |w0000090312, |g0201 gives ANSI position 2;3, and |g0A04
+gives 4;10. See §2.34 for grids and the opt-in mode. Legacy pixel
+windows delegate cursor and erase operations to the compositor.
 
 
 ---------------------------------------------------------------------
@@ -740,7 +758,8 @@ Coordinates are in character cells, not pixels.
      Arguments:    (none)
      Format:       !|H|
 
-Moves the drawing cursor to (0, 0).
+Homes the text cursor to the top-left cell of the current window.
+Graphics position is independent.
 
 
 ---------------------------------------------------------------------
@@ -752,7 +771,9 @@ Moves the drawing cursor to (0, 0).
      Arguments:    (none)
      Format:       !|e|
 
-Clears the text window to the background color.
+Clears the text window to the graphics background and homes the
+text cursor. The fill ignores the graphics viewport and pattern.
+A hidden window ignores |g, |H, |e and |>.
 
 
 ---------------------------------------------------------------------
@@ -778,7 +799,8 @@ and resets the drawing cursor to the viewport origin.
      Format:       !|>|
 
 Erases from the text cursor to the end of the current line
-in the text window, using the background color.
+in the text window, using the graphics background. The text cursor
+stays in place. A pending wrap beyond the last column erases nothing.
 
 
 ---------------------------------------------------------------------
@@ -806,17 +828,56 @@ this rectangle. Coordinates are in EGA space; y0 uses scale_y
 
      Function:     Set Text Window
      Command:      |w
-     Arguments:    x0:2 y0:2 x1:2 y1:2 wrap:1 font_size:1
-     Format:       !|w<x0><y0><x1><y1><wrap><fsize>|
+     Arguments:    x0:2 y0:2 x1:2 y1:2 flags:1 font_size:1
+     Format:       !|w<x0><y0><x1><y1><flags><fsize>|
 
-Defines the text window region in pixel coordinates.
+RIPtel interprets both corners as inclusive text cell coordinates.
+Set `s.tw_use_cells = true` after `rip_init_first(&s)`, or run
+`rip2ppm --text-cells input.rip output.ppm`, to select this behavior.
+The option survives a window reset and a session reset. The default
+preserves RIPlib's pixel coordinates, 8x16 glyphs and full-screen
+passthrough to the host terminal. Extended windows (`|b`) use pixels
+in either mode.
+
+The cell renderer sorts the two corners and clamps both to the last
+complete column and row for the selected font. The table gives the
+logical EGA units, grid limits and RIPlib's 640x400 device cells.
+
+     Font       EGA cell    Columns x rows    Device cell
+       0          8x8           80x43             8x9
+       1          7x8           91x43             7x9
+       2          8x14          80x25             8x16
+       3          7x14          91x25             7x16
+       4         16x14          40x25            16x16
+
+The driver uses the EGA cell table at RVA 0x760B8 for the origin and
+fixed device font metrics for row and column advances (0x8034). The grid
+limits come from 0xE3B1 and 0xE3EC. RIPlib uses its own 8x8 and 8x16
+CP437 bitmaps. Glyph shapes and the 640x400 device metrics are local
+approximations. A full cell grid remains an active graphics text window.
+
+With all four coordinates and flags zero, font sizes 0 through 4 hide
+the text window without replacing its definition. Repeating the saved
+coordinates and font restores the window and preserves the cursor.
+While hidden, ordinary text and controls must not reach
+the host text sink or scroll a one-pixel window at the graphics origin.
+RIPtel driver RVAs 0x209CF and 0x2C075 confirm these visibility changes.
+The driver rejects invalid flags or fonts before changing the window.
+In cell mode a new definition enables wrap for any nonzero flags
+(0x82FB). A matching definition updates wrap from bit 0 and records
+bits 1 and 2 independently (0x20BD6). RIPlib exposes effective flags in
+`tw_flags`. Visual effects for the two upper bits remain unverified.
+The legacy pixel mode always derives wrap from bit 0. The shipping
+driver's mode query at 0x3DC6E always returns zero, leaving the
+alternate 80×30 grid dormant. See §11.5 DEAD.9 for the grid comparison
+and 12-dll-provenance.md for the driver identity.
 
      Parameter    Width   Range     Description
      ---------    -----   -------   -----------
      x0,y0        2,2    coords    Top-left corner
      x1,y1        2,2    coords    Bottom-right corner
-     wrap          1     0-1       Word wrap enable
-     font_size     1     1-4       Text font size
+     flags         1     0-7       Window flags, see wrap behavior above
+     font_size     1     0-4       Text font size
 
 
 ---------------------------------------------------------------------

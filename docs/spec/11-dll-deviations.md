@@ -186,19 +186,26 @@ Palette slot switching:
 11.5  RESURRECTED DEAD CODE (v3.1)
 ---------------------------------------------------------------------
 
-The following features existed as code in the DLL (parsed, stored)
-but never produced visible output. They were effectively dead code.
-v3.1 activates them with working implementations.
+This historical inventory includes dormant branches, later corrections
+and RIPlib rendering choices. The entry number is stable even when a
+fresh trace shows the driver used a feature. The pinned driver reports
+3.00.04. All addresses below are relative to its image base (§12.1).
 
-§DEAD.1 — Font attribute rendering (|f command):
-     The DLL parsed font_attrib bits (bold, italic, underline,
-     shadow) from the RIP_FONT_ATTRIB command and stored them
-     in the GFXSTYLE structure. However, the BGI stroke font
-     renderer never read or applied these bits. All text rendered
-     identically regardless of attribute settings.
-     v3.1: All four attributes are now rendered. Bold uses
-     double-stroke offset, italic uses FPU shear, underline
-     draws at baseline, shadow draws dimmed offset copy.
+§DEAD.1 — Font attribute rendering (|q command, corrected):
+     CORRECTED 2026-10-11 (D-46). The original inventory used |f
+     for this command. The |q handler stores masks 1, 2, 4 and 8
+     at style byte +0x53. Readers at RVAs 0x01A329, 0x02068F
+     and 0x03AE4D test masks 4 and 8 and pass the masked word
+     to 0x040ED0. The original "never read" claim is refuted
+     for those two masks. Masks 1 and 2 have no reader at those
+     sites, and none of the four masks is named by the instructions.
+
+     FOLLOW-UP 2026-12-12 (D-49). RIPtel uses masks 4 and 8
+     for two line decorations. Mask 4 uses a font metric. Mask 8
+     draws through horizontal text, consistent with strikeout.
+     RIPlib matches the |q update rules and retains four local
+     BGI effects. These include an offset shadow for mask 8.
+     See §8.9 for rendering details and §12 for the evidence.
 
 §DEAD.2 — BGI stroke font loading:
      The DLL loaded CHR font files into memory and parsed their
@@ -230,14 +237,11 @@ v3.1 activates them with working implementations.
      restated as what it actually is — a completeness fix for
      RIPlib's own renderer — and dropped as a protocol extension.
 
-§DEAD.4 — Vertical text direction:
-     The DLL accepted direction=1 in font style commands and
-     stored the value, but the rendering produced backwards
-     text (bottom-to-top) that was unreadable in English.
-     The feature was documented but functionally broken — no
-     BBS used it because the output was unusable.
-     v3.1: Corrected to top-to-bottom with proper screen-CW
-     glyph rotation. Added direction=2 (CCW) as a new option.
+§DEAD.4 — Vertical text direction (corrected, see §14.3.5):
+     RIPtel accepts directions 0 and 1. Direction 1 follows the 1.54
+     bottom-to-top convention. RIPlib retains that meaning and adds
+     directions 2 and 3 for top-to-bottom runs with counter-clockwise
+     and clockwise glyphs respectively. Use 0 or 1 for RIPtel.
 
 §DEAD.5 — Drawing Port alpha and compositing flags:
      The DLL's port structure had fields for opacity, compositing
@@ -256,23 +260,61 @@ v3.1 activates them with working implementations.
      v3.1: All three patterns implemented with their correct
      8×8 bitmaps per the Borland BGI specification.
 
-§DEAD.7 — Patterned flood fill:
-     The DLL's flood fill command accepted a fill pattern setting
-     but the flood fill algorithm always filled with a solid color.
-     The GDI brush for patterned fill was created but never applied
-     to the ExtFloodFill call in the border-color codepath.
-     v3.1: Two-pass algorithm — solid fill first (for boundary
-     tracking), then pattern application over the filled region.
+§DEAD.7 — Flood fill stub (corrected):
+     The pinned DLL maps |F to a single RET at RVA 0x1B2FD. The old
+     description of a partially working ExtFloodFill path cannot be
+     reproduced through that slot. See §12 D-9. RIPlib implements
+     the border fill and pattern pass locally.
 
-§DEAD.8 — Text justification rendering:
-     The DLL parsed horizontal and vertical justification flags
-     from the font style command and stored them in GFXSTYLE.
-     However, the text rendering paths did not read these fields
-     — all text rendered left-aligned at the draw cursor position.
-     v3.1: Justification applied via string width measurement
-     and cursor offset before rendering. Center, right, top,
-     bottom, and baseline justification all functional.
+§DEAD.8 — Text justification rendering (corrected):
+     RIPtel uses the alignment in the font-0 path. Slot 74 validates
+     the axes, RVA 0x39808 translates the flags, and the placement
+     code at 0x415B5 applies the anchor. Horizontal font 0 defaults
+     to left/top. RIPlib follows those anchors with its own metrics.
+     See §2.7 for the flag values and measurement limits.
 
+§DEAD.9 — Dormant 80×30 text grid (confirmed 2026-12-12):
+     The shipping |w handler asks for a mode at RVAs 0x20AA1 and
+     0x20AB8. The routine at 0x3DC6E always returns zero in AX.
+     The normal mode selects grid dimensions from the font number.
+
+     Font         Shipping |w        Alternate helper input
+     ----         -----------        ----------------------
+       0             80×43                  80×30
+       1             91×43                  80×30
+       2             80×25                  80×30
+       3             91×25                  80×30
+       4             40×25                  80×30
+
+     A nonzero mode makes the column and row helpers at 0xE3B1 and
+     0xE3EC return constants. The extended window handler |b calls
+     the same zero-return routine at 0x1B2A2. A nonzero result would
+     force font 0 at 0x1B2AF.
+
+     Status: dormant in both shipping paths. No wire value or display
+     resolution is established for this mode. RIPlib retains the five
+     ordinary grids in §2.34. See §12 D-47 and reproduce with
+     python scripts/dll-grid-fixtures.py /path/to/RIPSCRIP.DLL
+
+§DEAD.10 — Unfinished popup-list shortcuts (documentary evidence):
+     RIPTEL.HLP topic 137, Popup Lists, describes tilde or underscore
+     markers around a key in the description. A release note in that
+     same topic says selection by these keys is unfinished. In the
+     response, the characters are literal. No unreachable routine has
+     been identified for this feature. Do not generalize it to the
+     working mouse-field and button hotkeys in §3.
+     See ../riptel-help/ERRATA.md and §12 D-50.
+
+§DEAD.11 — Nine block-transfer placeholders in the client EXE:
+     These addresses belong to the expanded RIPtel.exe image in
+     ../riptel-help/RESEARCH.md. The client reads the driver's
+     transfer type at RVA 0x847E and indexes eleven destinations.
+     Types 0..6, 9 and 10 request the filename, format a message in
+     a stack buffer and return via 0x7548. No UI or transfer call
+     consumes that result. Only 7 and 8 reach the shared worker
+     at 0x203E0 here. These branches are reachable in the switch.
+     Whether the driver can select every one is a separate question.
+     Do not advertise extra protocols based on these labels.
 
 ---------------------------------------------------------------------
 11.6  RIPlib DELIBERATE DEVIATIONS (2026-05-30 re-audit, C-012)
@@ -306,15 +348,10 @@ made).  The 2026-05-30 re-audit disposition of each candidate finding:
       §DEV.4 (spec §A.1 command tables updated)
     • '26' scale arguments and range — spec §5.9 updated
 
-  MOVED TO design/knowledge.md (open questions, NOT decisions — they
-  do not belong in a deviations register until resolved):
-    • '1M' reserved-field width (11 vs 17 chars) → U-024
-    • '1D' DEFINE argument grammar (bare name=value vs flags prelude)
-      → U-025
-    Both await DLL/RIPterm ground truth (a disassembly or a real wire
-    capture).  Until then the code keeps its current behaviour but the
-    project has NOT decided it is correct, so it is tracked as an
-    unknown rather than asserted as a deviation.
+  UPDATE to the original open questions in design/knowledge.md:
+    • U-024 resolved. Slot 101 has a 17-character fixed prefix
+      followed by a nonempty string. See §3.2 and §12 D-15.
+    • The separate '1D' DEFINE argument grammar is tracked as U-025.
 
 The genuine, decided deviations follow.
 
@@ -338,17 +375,12 @@ The genuine, decided deviations follow.
      Spec §9.2 has been updated to document this order (it previously
      listed flash-first), so spec and code now agree.
 
-§DEV.3 — Text scale clamped to the renderer's 1-10 range:
-     Earlier draft spec text (§5.9) advertised scalable text "beyond
-     the standard 1-10 range."  RIPlib's BGI stroke renderer
-     (`bgi_font.c`) caps integer scale at 10; the '26' SCALABLE_TEXT
-     and '|Y' RIP_FONT_STYLE handlers both clamp to 1-10 accordingly.
-     Rationale: 10 is the renderer's real ceiling — honouring larger
-     values would require a different glyph pipeline.  This is a
-     truthful limit, not silent truncation: the previous `& 0x07`
-     bit-mask (which mangled scales 8-10) was a bug and has been fixed
-     to a proper clamp.  Spec §5.9 has been corrected to state the
-     1-10 range.  KEPT (as a documented renderer limit).
+§DEV.3 — Text scale range:
+     RIPlib clamps the '26' SCALABLE_TEXT scale to the renderer's
+     1–10 range. For '|Y' RIP_FONT_STYLE the driver rejects a size
+     outside that range and leaves the entire previous style intact.
+     RIPlib checks the full two-digit values before storing any byte.
+     See §2.7 and §5.9.
 
 §DEV.4 — CORRECTED 2026-08-12.  Most of these are NOT RIPlib-original.
      This entry listed six commands as "RIPlib extensions beyond the
@@ -392,26 +424,16 @@ The genuine, decided deviations follow.
      within the spec's latitude rather than a contradiction of it.
      KEPT (deliberate default chrome).
 
-§DEV.6 — RIP_TEXT_WINDOW ('w'): a FULL-SCREEN window defers to the host
-     text path, only a SMALLER window activates RIPlib's text renderer:
-     The 'w' handler sets s->tw_active true only when the requested rect
-     is smaller than the full 640x350 EGA screen; a full-screen window
-     (0,0,639,349) leaves tw_active = false.  Consequence: a sub-screen
-     text window routes subsequent plain text through rip_tw_putchar ->
-     draw_text (honouring wrap and font size), while a full-screen window
-     lets text fall through to the host VT100/ANSI passthrough
-     (comp_passthrough_vt100), which is the normal terminal flow.
-     Rationale: "full-screen window == terminal default" — a stream that
-     wraps the whole screen is treated as ordinary terminal output, not
-     as a graphics-mode text box.  NOTE: the two routes are NOT the same
-     renderer; in a build with no host compositor (the standalone
-     library, where comp_passthrough_vt100 is a no-op stub) a full-screen
-     'w' window followed by text produces no visible glyphs.  This is an
-     intentional heuristic, but it is ambiguous for a stream that expects
-     graphics-mode rendering of a full-screen text window — documented
-     here so the routing is not mistaken for a bug.  KEPT (intentional
-     heuristic; the misleading in-code comment that claimed "both paths
-     route to the same renderer" was corrected).
+§DEV.6 — RIP_TEXT_WINDOW ('w') coordinate convention:
+     RIPtel uses inclusive text cells. Set tw_use_cells after
+     rip_init_first to select that convention. Full grids stay active
+     in the local renderer. RIPlib keeps pixel coordinates by default
+     for existing applications. Only a full-screen pixel rectangle
+     (0,0,639,349) passes text to the host ANSI compositor, which is a
+     no-op in a standalone build. In either mode, all-zero corners and
+     zero flags hide the window, suppressing both local and host text
+     while preserving the cursor and window definition. See §2.34
+     for the five font grids, wrap rules and rendering limits.
 
 =====================================================================
 ==                    END OF SEGMENT 11                             ==

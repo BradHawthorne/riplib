@@ -66,6 +66,27 @@ static int guards_intact(void) {
 /* One seed per command changed or added during the alignment work, plus the
  * malformed variants that exercise each length guard. */
 static const char *const seeds[] = {
+    "!|w0000090312|#\r\n\x1b[2;5H\x1b[1;31;47mABCDE\x1b[s\x1b[32767B\x1b[u\x1b[6n",
+    "!|w0000090311|#\r\n\x1b[2J\tA\x1b[1T\n\x1b[2S\x1b[1K",
+    "!|1M000A0A14140000004A|1K|1M000A0A14140000001B|#\r\n",
+    "!|1T00002R1F01|1t2ABC|1t1Red blue green|1t3keyword|",
+    "!|1e00003X4C0100020400000000red blue|1t1Red blue|1A010000|1t3green|",
+    "!|1C00000C0C4|1P0404024|1C020216163|1P0000013|*|1P0707014|",
+    "!|w0000090310|1\x1b" "0000$DTW$$ATW$$MTW$$ETW$$CLS$$TWW$^M|#\r\n",
+    "!|2P1000009080003|c05|B00000807|2C100000000000000908000000|*|2p1000|",
+    "!|2P1000006020003|2P2000003020001|2C100000000200000000400000|2s200|E|",
+    "!|2P10A0K322I00000000|2C100000000000000000000000|2C12Q073A0E00U0S120Z000000|",
+    "!|2s100|2s201|2s300|2p0200|2s202|2p2200|2s001|",
+    "!|2s100|c05|m1117|2P10K0U1E1O00000000|2s000|2s100|2P10K0U1E1O00020000|",
+    "!|c05|B00000A0A|1C000003060|1W0GDI|1I000001110GDI|1P0404040|",
+    "!|c05|B00000A0A|1C000003030|1P0404040|2C00000010000A000B00400000|",
+    "!|J1S|f0a0A|2P10a000b0A00000000|3D000a|J10|",
+    "!|J1S|n5000|X&&&&&zzzzz|c&&|K0000000000&&&&&&&&&&|",
+    "!|9G00000000https://example.com/|9R00010000000000VAR|9U010000|",
+    "!|9D0000$APP0$^m|9\x1b" "01020000demo.icn<>|",
+    "!|1\x1b" "1000<<IF $APP0$=\"new\">>yes<<ELSE>>no<<ENDIF>>|",
+    "!|1\x1b" "3000resident|1\x1b" "4000text|1\x1b" "5000enter|1\x1b" "6000exit|",
+    "!|1\x1b" "1000$OFF$|1I000001010MASK|S0B04|B00000A0A|",
     "!|,2S2S462S2S1O462S2S1O|", "!|.2S2S462S2S1O|",
     "!|{2S2S462S2S1O|", "!|:2S2S462S2S1O462S2S1O1|",
     "!|`2S2S462S2S1O462S2S1O1|", "!|`ZZZZZZZZZZZZZZZZZZZZZ|",
@@ -115,6 +136,8 @@ static const char *const seeds[] = {
     "!|2P1000A140U00020000|", "!|2P1000A140U0001|",
     "!|2s100|", "!|2s000|", "!|2p1000|",
     "!|2C0002WZKA810000ZK72000000|",
+    "!|2Y700|c05|W01|s737373737373737309|2Y804|c09|2s100|2Y702|*|2Y700|",
+    "!|2Y004|2YZ01|2Y00F|J1S|2Ya00|2Y0|",
     "!|2A100|", "!|2B100|", "!|2E100|", "!|2T100|", "!|2Y100|",
     "!|2R0001|", "!|2W1000A140U00000000file.bmp|",
 
@@ -165,6 +188,7 @@ static size_t build_long(char *out, size_t cap, char cmd, int nargs, int cont) {
 }
 
 int main(int argc, char **argv) {
+    static uint8_t ports[8192];
     static char buf[4096];
     /* Opcodes that take long argument runs or free text — the ones whose
      * payload can approach or exceed the accumulator. */
@@ -216,10 +240,24 @@ int main(int argc, char **argv) {
         ctx.target = fb;
         draw_init(fb, W, W, H);
         rip_init_first(&s);
+        /* Vary host capabilities independently without consuming input. */
+        if ((iter & 32) && !rip_set_port_storage(&s, ports, sizeof(ports))) return 1;
+        s.tw_use_cells = (iter & 1) != 0;
+        s.field_order_enabled = (iter & 2) != 0;
+        s.text_alignment_enabled = (iter & 4) != 0;
+        s.clipboard_slots_enabled = (iter & 8) != 0;
 
         for (i = 0; i < len; i++)
             rip_process(&s, &ctx, (uint8_t)buf[i]);
 
+        (void)rip_field_key_state(&s, '\t', (iter & 16) != 0);
+        (void)rip_field_key_state(&s, 'A', false);
+        rip_session_reset(&s);
+        if (s.field_order_enabled || s.text_alignment_enabled ||
+            s.clipboard_slots_enabled || s.articles || s.port_storage || draw_get_fb() != fb) {
+            printf("SESSION RESET FAILED at iteration %ld\n", iter);
+            return 1;
+        }
         if (!guards_intact()) {
             printf("GUARD VIOLATION at iteration %ld\n  input: ", iter);
             for (i = 0; i < len; i++)

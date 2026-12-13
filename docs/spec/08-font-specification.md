@@ -20,14 +20,14 @@ the CP437 source data:
      CP437 8×8    8×8     1 bit/pixel  256 (0x00-0xFF)
      CP437 8×16   8×16    1 bit/pixel  256 (0x00-0xFF)
 
-IMPLEMENTATION NOTE (RIPlib): the protocol parser renders bitmap text
-with the 8×16 face exclusively — every command-driven text path uses
-`cp437_8x16`. The 8×8 table ships in the font set and is available to
-direct `draw_text()` callers (the `examples/demo.c` program uses it),
-but no RIPscrip command selects it: the `font_size` field scales the
-BGI *stroke* fonts, not the bitmap face, and the original DLL likewise
-rejected the 8×8 bitmap for metrics-dependent text. An 8×16-only bitmap
-face is therefore the intended behaviour, not a missing feature.
+For graphics text (|T and |@), RIPlib uses `cp437_8x16` for font 0.
+The |Y size field scales BGI stroke fonts. Bitmap graphics text retains
+its 8-pixel advance and horizontal glyph orientation.
+
+Standard text windows (|w) have their own font selector. In the opt-in
+cell mode, RIPlib scales `cp437_8x8` into the device cells for window
+fonts 0 and 1 and `cp437_8x16` for fonts 2 through 4. Legacy pixel
+windows use 8×16 glyphs. See §2.34 for all five grid sizes.
 
 CP437 is the IBM PC code page 437 character set, which includes
 ASCII printable characters (0x20-0x7E), accented letters
@@ -42,15 +42,10 @@ Glyph data layout:
      8×16 font:  ch * 16 + row → 1 byte per row, 16 rows per glyph
                  Total: 256 × 16 = 4,096 bytes
 
-Bit ordering:
-
-     8×8:    LSB-first (bit 0 = leftmost pixel)
-             Bit 0 = leftmost pixel, Bit 7 = rightmost pixel
-             NOTE: CP437 source data is MSB-first. RIPlib reverses
-             bits at init time for draw_text compatibility.
-
-     8×16:   MSB-first (standard PC convention)
-             Bit 7 = leftmost pixel, Bit 0 = rightmost pixel
+Both bundled CP437 tables use bit 7 for the leftmost pixel. The
+cell renderer reads the bits in this order. The direct draw_text()
+API interprets heights up to 8 as LSB-first character ROM data.
+Callers passing 8×8 CP437 to that API must reverse each row's bits.
 
 Rendering:
 
@@ -256,13 +251,16 @@ Direction transforms (applied to scaled dx, dy):
           screen_x = ox + dx
           screen_y = oy - dy        (Y inverted)
 
-     Direction 1 (CW, v3.1):
-          screen_x = ox + dy
-          screen_y = oy + dx        (screen-CW rotation)
-
-     Direction 2 (CCW, v3.1):
+     Directions 1 and 2 (counterclockwise):
           screen_x = ox - dy
-          screen_y = oy - dx        (screen-CCW rotation)
+          screen_y = oy - dx
+
+     Direction 3 (clockwise):
+          screen_x = ox + dy
+          screen_y = oy + dx
+
+Within a stroke string, direction 1 advances upward, as specified in
+RIPscrip 1.54. RIPlib directions 2 and 3 advance downward. See §A2G.2.
 
 
 ---------------------------------------------------------------------
@@ -294,41 +292,100 @@ Example (Triplex font, scale 2):
 8.9  FONT ATTRIBUTES (v3.1)
 ---------------------------------------------------------------------
 
-BGI stroke fonts support four rendering attributes set via the
-RIP_FONT_ATTRIB command (|q). See §A2G.3 for full details.
+RIP_FONT_ATTRIB (|q) takes a two-digit mask from 0 through 15.
+RIPtel and RIPlib combine it with the current style by bitwise OR.
+They leave the mask unchanged on a protected style, on system font
+0, or for an out-of-range argument. Selecting font 0 with |Y keeps
+the previous mask, though bitmap graphics text ignores it.
 
-     BOLD (0x01):      Double-stroke, +1px right offset
-     ITALIC (0x02):    X shear by top×scale/5
-     UNDERLINE (0x04): Baseline line after string
-     SHADOW (0x08):    Dimmed copy at (+1,+1) offset
+     !|Y01000100|q04|q08|q00|
 
-Attributes are applied by bgi_font_draw_string_ex() and only
-affect stroke fonts (IDs 1-10). The bitmap font ignores attributes.
+Starting with a fresh style, this selects font 1, sets masks 4
+and 8, and leaves 12 active. The final zero adds no bits. To scope
+an effect in RIPlib, save and restore the style with its |^ and |~
+extension, or switch to a separate graphics style with |2Y.
+
+RIPlib's bgi_font_draw_string_ex() applies these local effects
+when the selected BGI stroke font is available.
+
+     BOLD (0x01)       Additional copy one pixel to the right
+     ITALIC (0x02)     Add scaled Y divided by 4 to each stroke X,
+                       using integer division before rotation
+     UNDERLINE (0x04)  Line at origin Y + 2 for horizontal text
+                       or origin X - 2 for vertical text
+     SHADOW (0x08)     Dimmed copy at (+1,+1) for horizontal text
+                       or (0,+1) for vertical text
+
+RIPtel 3.00.04 uses masks 4 and 8 for separate line decorations.
+Mask 4 uses a font metric. For horizontal text, mask 8 draws through
+the text, consistent with strikeout. The traced line helper receives
+neither mask 1 nor 2. This leaves their other possible uses open.
+See §12 D-46 and D-49. The offline test in
+scripts/dll-font-effects-fixtures.py checks updates to the style
+byte and line coordinates using synthetic metrics. It does not
+compare the original glyph rasters with RIPlib's BGI fonts.
 
 
 ---------------------------------------------------------------------
 8.10  FONT JUSTIFICATION
 ---------------------------------------------------------------------
 
-Text justification is set via the flags parameter of
-RIP_FONT_STYLE (|Y). See §2.7 for flag bit definitions.
+RIP_FONT_STYLE (|Y) uses its last two digits for justification in
+RIPtel 3.x. RIPscrip 1.54 reserves this pair as 00. The driver and
+RIPlib reject a style with conflicting flags on either axis. The
+defaults below apply when processing |Y. Font 0 in direction 1
+defaults to right alignment. See §2.7 for the complete flag table.
 
-Horizontal justification:
-     LEFT (default): text starts at draw position
-     CENTER:         text centered on draw position
-     RIGHT:          text ends at draw position
+For horizontal graphics text with font 0, RIPlib positions the
+upper-left corner of its 8×16 bitmap cells as follows. X and Y are
+the device coordinates of the anchor and W is the string width.
 
-Vertical justification:
-     BOTTOM (default): text above draw position
-     CENTER:           text centered on draw position
-     TOP:              text below draw position
-     BASELINE:         text at draw position (no offset)
+     Horizontal    Wire bit      Left edge
+     Left          0x01          X           (default)
+     Right         0x02          X - W
+     Center        0x04          X - W/2
 
-Justification is applied by measuring the string width
-(bgi_font_string_width) and offsetting the draw position
-before rendering. The measurement uses the width table
-without rendering any strokes.
+     Vertical      Wire bit      Top edge
+     Top           0x08          Y           (default)
+     Bottom        0x10          Y - 16
+     Baseline      0x20          Y - 14
+     Center        0x40          Y - 8
 
+For example, !|Y00000100| and !|Y00000109| both select left/top.
+!|Y0000010W| selects baseline alignment. The 14-pixel ascent comes
+from RIPlib's CP437 cell. Native Windows font metrics may differ.
+Stroke text uses bgi_font_string_width() and the selected font's
+scaled top metric, with strokes drawn relative to their baseline.
+
+
+---------------------------------------------------------------------
+8.11  OPTIONAL MICROANSI CELL FONTS
+---------------------------------------------------------------------
+
+For standard |w windows set tw_use_cells after rip_init_first.
+rip_set_maf(s, bytes, length, 640, 480) selects all five faces of a
+local RIPscrip.maf bank by its exact screen key. The host owns the
+immutable bytes until replacement or rip_set_maf(s, NULL, 0, 0, 0).
+A session reset keeps the host font selection. Invalid input or a
+missing key leaves the previous bank intact. The default uses the
+bundled CP437 fonts. This selection does not change |T, |@ or BGI.
+
+The installed MicroANSI v2.0 file carries a little-endian count at
+40 and directory offset at 42. A 60-byte entry begins with width,
+height and five 32-bit face offsets. Each face has a 50-byte header
+with 16-bit width, height, glyph count and bytes per glyph at 0, 2,
+34 and 36. Characters 1 through 255 occupy successive MSB-first rows.
+Seven-pixel rows have an unused low bit that can be nonzero. The
+640 by 480 bank has 11- and 19-row glyphs. RIPlib resamples these to
+9 and 16 rows for its existing 640 by 400 grid. The file does not
+contain a native 640 by 400 entry.
+
+     rip2ppm --maf RIPscrip.maf input.rip image.ppm
+     python scripts/check-maf.py <rip2ppm> <RIPscrip.maf>
+
+The second command independently checks 220 printable and extended
+bytes per face. It compares the rendered PPM with the source masks
+after scaling. It does not establish the output of Windows GDI.
 
 =====================================================================
 ==                    END OF SEGMENT 8                              ==
