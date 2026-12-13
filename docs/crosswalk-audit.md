@@ -196,8 +196,9 @@ numeric fixtures and need neither Unicorn nor the unvendored DLL.
 - Predicate reinjection detects a wrong DLL closure mode, a nonzero EMPTY
   brush row, and replacing the arc handler with screen copying. The actual
   driver remains unmodified; these checks mutate bytes/source in memory.
-- `git diff --check` passes. The version stays at 2.0.1 pending a separate
-  release decision. No bbs-land repository changes were made.
+- `git diff --check` passed. At this checkpoint the version was still
+  2.0.1. The changes shipped in [RIPlib 3.0.0](../CHANGELOG.md).
+  No bbs-land repository changes were made.
 
 For the fuzz build, configure with Clang and enable `RIPLIB_BUILD_TESTS`
 and `RIPLIB_BUILD_FUZZ`; CMake instruments both library and harness. Run

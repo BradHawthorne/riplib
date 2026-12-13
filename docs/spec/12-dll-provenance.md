@@ -6,6 +6,10 @@ are now implemented. D-40 supersedes the source-icon clipboard limitation
 in D-38/39. D-46 supersedes the claim that font-attribute bits are stored
 and never read. See ../crosswalk-audit.md for current boundaries.
 
+Release note: the historical labels v2.0.2 and v2.0.3 in this record
+refer to development snapshots included in RIPlib 3.0.0. The RIPscrip
+protocol identifier remains RIPSCRIP032001.
+
 D-51 SHARED PORT GEOMETRY AND OPTIONAL STORAGE (2026-12-12).
 
      RIPlib now implements D-43 shared geometry, including the empty

@@ -180,12 +180,9 @@ jobs:
         ar t build-pico2/libriplib.a | sort > /tmp/arm-objs.txt
         echo "Objects in libriplib.a (RP2350 build):"
         cat /tmp/arm-objs.txt
-        # Sanity check: all twelve compilation units must be there — the ten
-        # core units (six original + riplib_version.c from C-005 + rip_preproc.c
-        # + rip_variables.c + rip_clipboard.c from C-002) plus the two generated
-        # icon-data blobs (C-015, so a dropped data TU fails here rather than at
-        # a downstream consumer's link step).
-        for f in drawing bgi_font ripscrip ripscrip2 rip_icons rip_icn rip_preproc rip_variables rip_clipboard riplib_version rip_icons_data rip_icns_data; do
+        # Verify every core module and both icon tables before a downstream
+        # firmware link is needed to detect an incomplete archive.
+        for f in drawing bgi_font ripscrip ripscrip2 rip_icons rip_icn rip_preproc rip_variables rip_maf rip_clipboard riplib_version rip_icons_data rip_icns_data; do
           grep -q "${f}.c.obj" /tmp/arm-objs.txt || (echo "::error::missing ${f}.c.obj in RP2350 archive" && exit 1)
         done
 

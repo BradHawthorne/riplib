@@ -1,5 +1,8 @@
 # RIPlib — Standalone Drawing Library Snapshot
 
+> Historical design notes. The example APIs and memory assumptions predate
+> RIPlib 3.0. For current code see [Embed the library](../README.md#embed-the-library).
+
 ## What It Is
 
 A pure C drawing library extracted from an embedded RIPscrip terminal firmware.

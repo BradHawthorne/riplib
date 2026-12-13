@@ -3,7 +3,7 @@
 **Date:** 2026-08-12, revised 2026-08-13 · **RIPlib:** v2.0.3 · **bbs-land:** `remote-imaging-protocol@main`
 **Arbiter:** `RIPSCRIP.DLL`, 592,896 bytes, MD5 `bade8b1f4e467ac7ad4edb2639738d4c`, from a RIPtel 3.1 install
 
-This is the August audit. Its version labels and counts describe the comparisons made then. The [subsequent three-way audit](../docs/crosswalk-audit.md) pins the reference revision and reads literal command prefixes. It finds 15 different numeric layouts among 84 comparable keys. See the [updated issue note](bbs-land-issue-2-correction.md) for all 15 and the [RIPtel feature checks](../docs/riptel-help/PARITY.md) for later behavioral evidence.
+This is the August audit. The labels 2.0.2 and 2.0.3 identify development snapshots that shipped together in RIPlib 3.0.0. The counts describe the comparisons made then. The [subsequent three-way audit](../docs/crosswalk-audit.md) pins the reference revision and reads literal command prefixes. It finds 15 different numeric layouts among 84 comparable keys. See the [updated issue note](bbs-land-issue-2-correction.md) for all 15 and the [RIPtel feature checks](../docs/riptel-help/PARITY.md) for later behavioral evidence.
 
 ---
 

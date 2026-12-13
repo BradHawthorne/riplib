@@ -644,8 +644,8 @@ with no dispatch entry; it moves to '|3J'.
 
      Function:     Set Drawing Palette
      Command:      |D                        (BASE 64 -- see 1.5.1)
-     Arguments:    start:2 count:2 bits:1 then count * rgb:4
-     Format:       !|D<start><count><bits><rgb>...<rgb>|
+     Arguments:    count:2 start:2 bits:1 then count * rgb:4
+     Format:       !|D<count><start><bits><rgb>...<rgb>|
 
 CORRECTED from RIP_FILL_PATTERN_EXT.  The handler names itself
 RIP_SetDrawingPalette() and its validation chain gives the layout

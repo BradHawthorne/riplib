@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.13)
-project(riplib VERSION 2.0.1 LANGUAGES C)
+project(riplib VERSION 3.0.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
 # Only pull in CTest (and its Experimental/Nightly/… targets + BUILD_TESTING)
@@ -90,7 +90,6 @@ target_include_directories(riplib PUBLIC
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/include>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/fonts>
     $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}/icons>
-    $<INSTALL_INTERFACE:include>
 )
 
 # Does this platform keep the math functions in a SEPARATE library?
@@ -137,7 +136,7 @@ endif()
 # ── Install rules + find_package() support ──────────────────────────
 # Downstream consumers can either vendor the source tree (sync-style)
 # OR install it system-wide and use:
-#     find_package(riplib 1.2 REQUIRED)
+#     find_package(riplib 3.0 CONFIG REQUIRED)
 #     target_link_libraries(my_app PRIVATE riplib::riplib)
 #
 # Turn off with -DRIPLIB_INSTALL=OFF when embedding RIPlib as a CMake
@@ -151,7 +150,9 @@ if(RIPLIB_INSTALL)
         EXPORT  riplibTargets
         ARCHIVE DESTINATION ${CMAKE_INSTALL_LIBDIR}
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}
+        INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
     )
+    install(FILES LICENSE DESTINATION "${CMAKE_INSTALL_DATADIR}/licenses/riplib")
     install(DIRECTORY include/
         DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}
         FILES_MATCHING PATTERN "*.h"

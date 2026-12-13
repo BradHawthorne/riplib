@@ -3,7 +3,7 @@
               RIPscrip Graphics Protocol Specification
                     "Remote Imaging Protocol"
 
-             Version 3.1 — Complete Reference
+             Reference through RIPscrip 3.2
 
                     Copyright (c) 1993-1997
                 TeleGrafix Communications, Inc.
@@ -12,9 +12,9 @@
                     SimVU (Brad Hawthorne)
 
                      Protocol ID:   RIPSCRIP032001
-                     Library:       RIPlib v2.0.1
+                     Library:       RIPlib v3.0.0
 
-                        May 2026
+                     December 2026
              ------------------------------------------
 
 

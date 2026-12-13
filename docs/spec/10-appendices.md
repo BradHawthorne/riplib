@@ -94,7 +94,7 @@ LEVEL 0 — Extended Commands (v2.0+):
      &    SKEWED_OVAL            10    !|&<cx><cy><rx><ry><skew>|  (was ICON_STYLE)
      .    AFFINE_OVAL            12    !|.<cx><cy><ax><ay><bx><by>|
      J    SET_BASE_MATH          2     !|J<base>|      (was SAVE_ICON)
-     D    SET_DRAWING_PALETTE    var   !|D<start><count><bits><rgb..>|  (BASE 64; was FILL_PATTERN_EXT)
+     D    SET_DRAWING_PALETTE    var   !|D<count><start><bits><rgb..>|  (BASE 64; was FILL_PATTERN_EXT)
      <    POLY_POLYGON         var     (variable-length; was GET_IMAGE_EXT)
      t    POLY_BEZIER_LINE       var   !|t<nsegs><nsteps><pts..>|  (was REGION_TEXT, B8)
      `    AFFINE_CHORD           21    !|`<cx><cy><ax><ay><bx><by><sx><sy><ex><ey><fill>|
@@ -104,7 +104,7 @@ LEVEL 0 — Extended Commands (v2.0+):
      (Affine names are descriptive RIPlib names recovered from the
       shipping 3.00.04 driver's geometry, D-31. C is the center, A/B
       are conjugate-radius endpoints, S/E are ray points. These are
-      not rectangles or polygon vertices. Stamp slots moved to |3..)
+      not rectangles or polygon vertices. Use |3. for RIPlib stamp slots.)
 
      |Y requires the last pair even for 1.54 streams, which send 00.
      RIPtel 3.x uses the pair for alignment (§2.7). Standard |w uses
@@ -386,6 +386,7 @@ A.8  VERSION HISTORY
      v2.0      ~1995-1996    TeleGrafix Communications
      v3.0      Oct 1997      TeleGrafix Communications (DLL only)
      v3.1      March 2026    SimVU (Brad Hawthorne) / RIPlib
+     v3.2      May 2026      SimVU (Brad Hawthorne) / RIPlib
 
 v1.54: Original specification. 35 Level 0 + 17 Level 1 commands.
        MegaNum encoding, EGA 640×350, 16-color palette, BGI fonts.
@@ -407,6 +408,11 @@ v3.1:  RIPlib extensions and renderer changes. Directions 2 and 3
        curves/trig, scanline pie fill, patterned flood fill, palette
        index correction (240-255) and port alpha/compositing/zorder.
 
+v3.2:  Drawing state push/pop, layout and time variables, color
+       aliases, an optional debug directive and radial gradients.
+       The wire ID RIPSCRIP032001 is independent of the library
+       version. See §A2G.8–13 in 06a-v32-extensions.md.
+
 
 =====================================================================
 ==                    END OF SEGMENT 10                             ==
@@ -416,11 +422,11 @@ v3.1:  RIPlib extensions and renderer changes. Directions 2 and 3
 
 =====================================================================
 ==                                                                  ==
-==     RIPscrip Graphics Protocol Specification v3.1                ==
-==     Complete — 10 Segments                                       ==
+==     RIPscrip Graphics Protocol Reference through v3.2            ==
+==     See segments 11–14 for driver evidence and deviations        ==
 ==                                                                  ==
 ==     (c) 1993-1997 TeleGrafix Communications, Inc.                ==
-==     (c) 2026 SimVU (Brad Hawthorne) — v3.1 Extensions            ==
+==     (c) 2026 SimVU (Brad Hawthorne) — v3.1 / v3.2 Extensions     ==
 ==                                                                  ==
 ==     RIPlib: https://github.com/BradHawthorne/riplib              ==
 ==                                                                  ==

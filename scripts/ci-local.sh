@@ -199,12 +199,12 @@ job_embedded() {
     local objs missing=0 f
     objs=$(ar t build-ci-pico2/libriplib.a | sort)
     for f in drawing bgi_font ripscrip ripscrip2 rip_icons rip_icn \
-             rip_preproc rip_variables rip_clipboard riplib_version \
+             rip_preproc rip_variables rip_maf rip_clipboard riplib_version \
              rip_icons_data rip_icns_data; do
         echo "$objs" | grep -q "${f}\.c\.obj" || {
             bad "embedded-rp2350: missing ${f}.c.obj"; missing=1; }
     done
-    [ $missing -eq 0 ] && ok "embedded-rp2350: archive holds all 12 units"
+    [ $missing -eq 0 ] && ok "embedded-rp2350: archive holds all 13 units"
     if have arm-none-eabi-size; then
         printf '          archive total: %s\n' \
           "$(arm-none-eabi-size --totals build-ci-pico2/libriplib.a | tail -1 | tr -s ' ')"

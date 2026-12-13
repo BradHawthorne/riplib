@@ -9,6 +9,10 @@ RIPlib is a C99 library for displaying RIPscrip bulletin board graphics. Feed it
 
 RIPlib supplies the parser, drawing primitives, CP437 bitmap text, ten BGI stroke fonts, icons, clipboards, variables and input helpers. Your application supplies the display, palette, byte transport and user interface. A Telnet client also handles negotiation, escaping and connection management.
 
+**RIPlib 3.0.0** · [Release notes](CHANGELOG.md) · [Upgrading from 2.x](docs/migrating-to-3.0.md)
+
+The [library version](include/riplib_version.h) and the RIPscrip protocol version are independent. This release continues to advertise `RIPSCRIP032001`.
+
 ## Render a scene
 
 From the repository root, use a C99 compiler and CMake. The project requires CMake 3.13 or later. The commands below use CMake 3.21 or newer. Python 3 enables additional tests.
@@ -55,16 +59,16 @@ The default build produces a static library. Install the library, headers and CM
 cmake --install build --config Release --prefix "$PWD/riplib-install"
 ```
 
-Set `CMAKE_PREFIX_PATH` to the absolute install prefix when configuring your project. In the consuming `CMakeLists.txt`, link your application target to the exported target.
+Set `CMAKE_PREFIX_PATH` to the absolute install prefix when configuring your project. The package accepts requests for the same major and minor series, such as `3.0`. In the consuming `CMakeLists.txt`, link your application target to the exported target.
 
 ```cmake
-find_package(riplib CONFIG REQUIRED)
+find_package(riplib 3.0 CONFIG REQUIRED)
 target_link_libraries(my_app PRIVATE riplib::riplib)
 ```
 
 For a source checkout inside your application, use `add_subdirectory(path/to/riplib)` in place of `find_package`. The same target works both ways. Set `RIPLIB_INSTALL=OFF` to omit the library's install rules when vendoring. The [consumer test](tests/consumer/CMakeLists.txt) exercises both approaches from C++ with C platform hooks.
 
-**Rebuild existing applications with the matching headers and library.** This revision changes the layout of `rip_state_t`, drawing ports, mouse regions and text blocks. The package version in [riplib_version.h](include/riplib_version.h) is **2.0.1**. The protocol identifier sent to a BBS is a separate value.
+**Upgrading from 2.x?** Rebuild your application and bindings with the 3.0.0 headers and library. Review old streams that stamp icons, switch drawing ports or send mouse commands. The [migration guide](docs/migrating-to-3.0.md) includes replacement commands and a test checklist.
 
 ### Minimal parser example
 

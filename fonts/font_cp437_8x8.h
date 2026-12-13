@@ -1,6 +1,7 @@
 /* Auto-generated from 00-Codepage_437_English_8.psf by psf2c.py */
 /* 256 glyphs, 8x8 pixels */
 #pragma once
+#include <stdint.h>
 
 static const uint8_t cp437_8x8[2048] = {
     /* 0x00 */

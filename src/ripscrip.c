@@ -5900,7 +5900,7 @@ static void execute_rip_command(rip_state_t *s, void *ctx) {
      *
      * The 8×8 user fill pattern this letter used to carry is not lost: that
      * is '|s' RIP_FILL_PATTERN, which RIPlib already implements. */
-    case 'D': /* RIP_SET_DRAWING_PALETTE — start:2 count:2 bits:1 (rgb:4)×count */
+    case 'D': /* RIP_SET_DRAWING_PALETTE — count:2 start:2 bits:1 (rgb:4)×count */
         if (RIP_PALETTE_PROTECTED(s)) break;   /* protected slot: driver refuses */
         if (len >= 5) {
             /* Base 64, same flag as '|d' -- see D-12. */

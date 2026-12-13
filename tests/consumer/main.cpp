@@ -1,3 +1,4 @@
+#include "font_cp437_8x8.h"
 #include "ripscrip.h"
 #include "ripscrip2.h"
 #include "drawing.h"
@@ -17,6 +18,8 @@ static void transfer(void *user, const rip_block_transfer_t *request) {
         std::strcmp(request->filename,"demo.icn")==0) ++transfers;
 }
 int main() {
+    if (std::strcmp(riplib_version_string(), RIPLIB_VERSION_STRING) != 0 ||
+        RIPLIB_VERSION_INT < 30000 || sizeof(cp437_8x8) != 2048) return 3;
     comp_context_t ctx={};
     ctx.target=framebuffer;
     draw_init(framebuffer,640,640,400);

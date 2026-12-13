@@ -5,27 +5,75 @@ All notable changes to RIPlib are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-> **Released version: 2.0.1.** `include/riplib_version.h` and
-> `CMakeLists.txt` both say `2.0.1`, and `v2.0.1` is the newest tag. The
-> `2.0.2` and `2.0.3` headings below are provisional groupings of
-> unreleased iteration churn, not versions that exist — nothing has been
-> tagged or published under either number, and the version macros are
-> deliberately held at 2.0.1 while this work continues. Where an entry
-> refers to "2.0.2" it means the group of changes under that heading.
+## [3.0.0] — 2026-12-12
 
-## [Unreleased] — crosswalk corrections, 2026-09-24
+RIPlib 3.0.0 corrects commands that had different meanings in 2.0.1.
+**Rebuild all consumers and check stored RIP screens.** The package
+version changes to 3.0.0. The wire identifier stays `RIPSCRIP032001`.
 
-Driver-derived fixes from the [RIPlib/RIPtel/bbs-land audit](docs/crosswalk-audit.md).
-No new version has been tagged or published.
+[Migration guide](docs/migrating-to-3.0.md) · [Changes since 2.0.1](https://github.com/BradHawthorne/riplib/compare/v2.0.1...v3.0.0) · [RIPtel comparison](docs/riptel-help/PARITY.md)
+
+### Breaking changes
+
+- `|.` draws an affine oval. Use `|3.` for RIPlib stamp slots.
+  `|1A` selects an article and `|1w` requests audio playback.
+- Plain `|1M` clicks send the decoded command. Add `^M` when the
+  receiving BBS expects Return. Recheck hotkeys and field prefixes.
+- `|2s` selects the cursor and viewport. `|2Y` selects the graphics style.
+  Shared ports and copy rectangles now use exclusive far edges.
+  `|2R` stores a command for a later call to `rip_request_refresh()`.
+- Session, port, mouse and text structures changed layout. Extended
+  text windows store cell dimensions and flags. Account for the updated
+  clipboard limit and include `src/rip_maf.c` in manual builds.
+
+### Added
+
+- Optional independent port bitmaps backed by a caller-owned buffer.
+  The `rip2ppm --ports` option enables them for offline rendering.
+- Standard text windows in RIPtel cell units, an ANSI subset, MicroANSI
+  font banks, keyboard navigation, article layout and host callbacks
+  for terminal services. The [integration guide](README.md#terminal-interaction)
+  covers defaults and opt-in behavior.
+- Searchable [RIPtel help](docs/riptel-help/README.md), separate errata,
+  driver fixtures and an expanded corpus runner for 35 screens and 81
+  helper streams from a local installation.
 
 ### Fixed
+
+- Route the five driver services through level 9. Keep `|3D` as delay.
+  Honor the selected numeric base and the commands with fixed radix.
+- Correct image write modes, icon capture, palette and fill handling,
+  clipping, drawing-port lifetime, text anchors and font-attribute updates.
+- Fix C++ linkage, standalone font includes, relocatable CMake include
+  paths, test allocation cleanup and binary image output on Windows.
+
+### Compatibility limits
+
+The driver fixtures measure specific calls and state transitions. Native
+pixel equivalence, shared-origin icon capture and full document paging
+remain open. See the [divergence register](docs/spec/14-divergence-register.md).
+
+<details>
+<summary>Development history incorporated into 3.0.0</summary>
+
+These working notes retain earlier measurements and conclusions. The
+labels 2.0.2 and 2.0.3 identify development snapshots. Neither was
+released. For later corrections use the [audit](docs/crosswalk-audit.md)
+and the [current protocol reference](docs/spec/01-wire-format.md).
+
+### Crosswalk corrections, 2026-09-24
+
+Driver-derived fixes from the [RIPlib/RIPtel/bbs-land audit](docs/crosswalk-audit.md).
+
+#### Fixed
 
 - Correct the five affine ellipse commands: comma, period, colon, backtick,
   and brace. Backtick now requires 21 characters and reads its fill digit at
   offset 20. Geometry has 52 fixtures produced by executing the pinned DLL
   helper; this does not assert complete GDI pixel parity.
-- Implement Level 2 ESC logical-directory selection and Level 3 ESC block
+- Implement Level 2 ESC logical-directory selection and Level 9 ESC block
   transfer requests through stored host state and an optional callback.
+  Level 3 ESC remains a compatibility alias.
 - Make `|2R` define a refresh command, transmitted only when the host calls
   `rip_request_refresh()`, rather than immediately marking scanlines dirty.
 - Apply background ink for empty fills across filled primitives; use the fill
@@ -43,15 +91,14 @@ No new version has been tagged or published.
 - Instrument the library in fuzz builds and test installed/vendored C++
   consumers across the CI platform matrix.
 
-### Migration
+#### Migration
 
 - Change RIPlib-specific stamp-slot commands from `|.` to `|3.`. Period now
   draws the driver's ellipse outline; `|3J` continues to save icon slots.
 - Rebuild embedders against the matching library and headers: host-service
-  fields extend the public `rip_state_t`. The released version macros remain
-  unchanged until a release is prepared.
+  fields extend the public `rip_state_t`.
 
-### Validation
+#### Validation
 
 - 328 parser tests, all six CTest groups on Windows and Linux ASan/UBSan,
   35 vendor scenes, 14 audit-tool tests, and an RP2350 ARM archive build.
@@ -60,16 +107,16 @@ No new version has been tagged or published.
   claims hold. The audit report retains exact corpus changes and remaining
   host/rendering uncertainties.
 
-## [2.0.3] — unreleased
+### Development snapshot 2.0.3
 
-Patch release. Resolves the three argument layouts 2.0.2 recorded as
+Resolves the three argument layouts 2.0.2 recorded as
 unresolved, by disassembling their handlers rather than reasoning from the
 dispatch record alone — and, in doing so, finds three further defects in the
 mouse-region and button path. All nine of the audit's genuine disagreements
 are now settled; see [design/syntax-audit.md](design/syntax-audit.md) and
 D-14/D-15 in [docs/spec/12-dll-provenance.md](docs/spec/12-dll-provenance.md).
 
-### Fixed
+#### Fixed
 
 - **`|1A` is `RIP_SelectArticle`, not audio — and `|1w` is the audio
   command. The two were swapped.** Slot 86 (RVA `0x00DC58`) loads *one*
@@ -490,7 +537,7 @@ D-14/D-15 in [docs/spec/12-dll-provenance.md](docs/spec/12-dll-provenance.md).
   before `dll-conformance.py` caught it: the record declares 6, and the
   driver will not dispatch a record it cannot parse in full.
 
-### Documentation
+#### Documentation
 
 A separate pass audited the prose itself rather than the code, on the
 principle that a corrected handler and a stale paragraph describing it
@@ -554,7 +601,7 @@ produced them.
   (`|1A` `RIP_SelectArticle`, and the `|N`/`|1N` letter collision) as
   open rather than resolving them by preference — new register §14.5.
 
-### Added
+#### Added
 
 - **The bbs-land divergences are now pinned by tests, not just recorded.**
   Seven of the thirteen had no test at all — `|1w`, `|2B`, `|2E`, `|2T`,
@@ -601,14 +648,14 @@ produced them.
   `|1A` as `RIP_SelectArticle`, and `|F`'s wire layout — since the
   original issue read one-directionally.
 
-### Fixed
+#### Fixed
 
 - `design/syntax-audit.md` filed `|3e` under "same total, different
   subdivision" when driver `mega2` (2 chars) against the reference's `4`
   is a *different* total. It belongs in the desync class, as the
   divergence register has it — two of our own documents disagreed.
 
-### Added
+#### Added
 
 - **The wire compatibility contract is now written down and tested** —
   new §14.6 of the divergence register. Everything in §14.3 is a place
@@ -725,7 +772,7 @@ produced them.
   known limits so a pass is not read as more than it is. Wired into CI
   in its no-DLL mode.
 
-### Fixed
+#### Fixed
 
 - **`|1G` is `RIP_Scroll`, not `RIP_COPY_REGION`.** The handler names itself
   in its own diagnostics, and `RIP_COPY_REGION` is `|,` — the name had been
@@ -949,7 +996,7 @@ the two conditional scenes ask for. Clean under UBSan+ASan and 400k fuzz
 iterations; `execute_rip_command`'s stack is unchanged at 656 bytes, the byte
 path costs 24 more for the extra frame. See D-26.
 
-### Fixed (build)
+#### Fixed (build)
 
 - **`|1U` passed a NULL source to `memcpy`.** Removing the `host_len > 0`
   registration gate so hostless buttons become clickable made the copy below
@@ -1154,26 +1201,26 @@ a printable letter made `|h` present as one signature instead of six. Grouping
 by handler fixes it — and independently confirms D-2 (slots 32–37, all on
 `0x1001CAE1`, totals 8/4/6/8/3/3). See D-18.
 
-### Added
+#### Added
 
 - `RIP_MF_INVERT` and `RIP_MF_RESET` for `|1M`'s `clk` and `clr` flags.
 - Regression tests for each fix above, each verified to fail against the
   previous reading. The `MF_RADIO` test now asserts its fixture registered
   two regions — it had been passing vacuously against zero.
 
-### Changed
+#### Changed
 
 - Documentation corrected for `|1G` (§3.10), `|:` (§4.14) and the appendix
   command table; `|1g` added to the appendix, where it had been missing
   despite being implemented. Stale field lists on `|1I` and `|1w` corrected.
 
-## [2.0.2] — unreleased
+### Development snapshot 2.0.2
 
-Patch release. Completes the syntax audit begun in 2.0.1 by comparing every
+Completes the syntax audit begun in 2.0.1 by comparing every
 handler against the driver's own dispatch record rather than against
 bbs-land's reference — see [design/syntax-audit.md](design/syntax-audit.md).
 
-### Fixed
+#### Fixed
 
 - **`|3e` RIP_BAUD_EMULATION read a `mega4` where the record says `mega2`.**
   Slot 123 records one `mega2`; RIPlib preferred a `mega4` whenever four
@@ -1183,10 +1230,10 @@ bbs-land's reference — see [design/syntax-audit.md](design/syntax-audit.md).
 - **`|1I` RIP_LOAD_ICON read a 2-digit mode over two 1-digit fields.**
   Slot 97 records `FF FF 01 01 01 01 01` — two coordinates then five
   single-digit fields. The old reading spanned the driver's `args[2]` and
-  `args[3]`, agreeing only while `args[3]` was 0. The filename offset was
+  `args[3]`, agreeing only while `args[2]` was 0. The filename offset was
   already correct.
 
-### Notes
+#### Notes
 
 - `|1i` RIP_ImageStyle was investigated and is **correct as written**: its
   payloads are 24 characters, of which the trailing 12 are reserved, and
@@ -1198,6 +1245,8 @@ bbs-land's reference — see [design/syntax-audit.md](design/syntax-audit.md).
   cannot be mapped onto a destination pair without inventing a field.
   Replacing a coherent implementation with an uninterpretable one would be
   a downgrade.
+
+</details>
 
 ## [2.0.1] — 2026-08-12
 
